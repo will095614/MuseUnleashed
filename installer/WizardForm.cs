@@ -20,11 +20,13 @@ namespace MuseUnleashedSetup
         InstallOptions options = new InstallOptions();
         InstallOutcome lastOutcome;
         HandoffServer handoffServer;
+        HandoffServer closingHandoffServer;
         bool handoffReleased = false;
         bool handoffFromFinish = false;
         volatile bool engineRunning = false;
         bool syncingModeRadios = false;
         bool syncingActionRadios = false;
+        bool showingFullActionsDespiteInterrupt = false;
         SetupAction selectedActionRadio = SetupAction.Update;
         string modePageSelectedMode = ""; // "" means unselected on FreshInstall
         string handoffLastPeer = "";
@@ -32,6 +34,7 @@ namespace MuseUnleashedSetup
         string handoffState = "waiting"; // waiting | incoming | done | rejected
         string handoffTriggerFallbackKey = "";
         string handoffTriggerFallbackArg = "";
+        string handoffCopyFeedbackKey = "HandoffCopied";
 
         int currentPage = 0; // 0=Consent, 1=Action, 2=Mode, 3=GooglePack, 4=Uninstall, 5=Progress, 6=Handoff, 7=Finish
 
@@ -56,7 +59,8 @@ namespace MuseUnleashedSetup
         Label lblRepoUrlCopied;
 
         // Action page controls
-        RadioButton rbUpdate, rbRepair, rbConnectMuse, rbSwitchMode, rbRotatePw, rbGooglePack, rbUninstall;
+        RadioButton rbResume, rbFreshOverwrite, rbUpdate, rbRepair, rbConnectMuse, rbSwitchMode, rbRotatePw, rbGooglePack, rbUninstall;
+        MuseButton btnToggleRecoveryView;
         readonly List<ActionCardBinding> actionCardBindings = new List<ActionCardBinding>();
 
         // Finish page controls
@@ -128,7 +132,7 @@ namespace MuseUnleashedSetup
         MuseIconKind handoffStatusIcon = MuseIconKind.WarnCircle;
         Label lblHandoffCodeCaption, lblHandoffCodeValue, lblHandoffStatus, lblHandoffFbNote, lblHandoffCopyFeedback;
         TextBox txtTrigger;
-        MuseButton btnCopyTrigger, btnFallbackFile, btnApprove, btnReject;
+        MuseButton btnCopyTrigger, btnRefreshPairing, btnFallbackFile, btnApprove, btnReject;
 
         public WizardForm(PreflightReport preflightReport)
         {
@@ -137,6 +141,8 @@ namespace MuseUnleashedSetup
             options.InteractiveUser = preflight.InteractiveUser;
             options.InteractiveUserSid = preflight.InteractiveUserSid;
             options.InteractiveUserProfile = preflight.InteractiveUserProfile;
+            options.ElevatedAccountMismatch = preflight.ElevatedAccountMismatch;
+            selectedActionRadio = preflight.InterruptedCheckpointFound ? SetupAction.ResumeInterrupted : SetupAction.Update;
             ResetOptionsFromPreflight();
 
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -218,8 +224,30 @@ namespace MuseUnleashedSetup
             catch (InvalidOperationException) { }
         }
 
+        SetupAction EffectiveAction()
+        {
+            if (options.Action == SetupAction.ResumeInterrupted)
+                return options.ResumeOriginalAction;
+            return options.Action;
+        }
+
+        static SetupAction ParseSavedAction(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return SetupAction.FreshInstall;
+            string n = name.Trim();
+            if (string.Equals(n, "FreshOverwrite", StringComparison.OrdinalIgnoreCase)) return SetupAction.FreshOverwrite;
+            if (string.Equals(n, "Update", StringComparison.OrdinalIgnoreCase)) return SetupAction.Update;
+            if (string.Equals(n, "Repair", StringComparison.OrdinalIgnoreCase)) return SetupAction.Repair;
+            if (string.Equals(n, "SwitchMode", StringComparison.OrdinalIgnoreCase)) return SetupAction.SwitchMode;
+            if (string.Equals(n, "RotatePassword", StringComparison.OrdinalIgnoreCase)) return SetupAction.RotatePassword;
+            if (string.Equals(n, "ManageGooglePack", StringComparison.OrdinalIgnoreCase)) return SetupAction.ManageGooglePack;
+            if (string.Equals(n, "Uninstall", StringComparison.OrdinalIgnoreCase)) return SetupAction.Uninstall;
+            return SetupAction.FreshInstall;
+        }
+
         void ResetOptionsFromPreflight()
         {
+            options.ElevatedAccountMismatch = preflight.ElevatedAccountMismatch;
             if (preflight.ExistingInstallFound)
             {
                 options.InstallRoot = preflight.ExistingInstallRoot;
@@ -232,6 +260,49 @@ namespace MuseUnleashedSetup
                 options.GooglePackEnabled = preflight.ExistingGooglePackEnabled;
                 options.GoogleChannels = new List<string>(preflight.ExistingGoogleChannels);
             }
+            else if (preflight.InterruptedCheckpointFound && preflight.InterruptedCheckpoint != null)
+            {
+                SetupCheckpoint cp = preflight.InterruptedCheckpoint;
+                options.InstallRoot = !string.IsNullOrWhiteSpace(cp.InstallRoot) ? cp.InstallRoot : @"C:\MuseUnleashed";
+                options.Mode = string.IsNullOrWhiteSpace(cp.Mode) ? "full" : cp.Mode;
+                options.SandboxDir = cp.SandboxDir ?? "";
+                options.Port = (cp.Port >= 1024 && cp.Port <= 65535) ? cp.Port : 8888;
+                options.HasBootTask = cp.HasBootTask;
+                options.IsLegacyMigration = cp.IsLegacyMigration;
+                options.PreserveUserStoppedFlag = cp.PreserveUserStoppedFlag;
+                options.GooglePackEnabled = cp.GooglePackEnabled;
+                options.GoogleChannels = cp.GoogleChannels != null ? new List<string>(cp.GoogleChannels) : new List<string>();
+            }
+            options.ResumeCompletedSteps = new List<string>();
+            options.ResumeFromPhase = "";
+            options.ResumeNeedsHandoff = false;
+            options.ResumeOriginalAction = SetupAction.FreshInstall;
+        }
+
+        void ApplyInterruptedCheckpointToOptions()
+        {
+            ResetOptionsFromPreflight();
+            if (!preflight.InterruptedCheckpointFound || preflight.InterruptedCheckpoint == null) return;
+            SetupCheckpoint cp = preflight.InterruptedCheckpoint;
+            options.InstallRoot = !string.IsNullOrWhiteSpace(cp.InstallRoot) ? cp.InstallRoot : @"C:\MuseUnleashed";
+            options.Mode = string.IsNullOrWhiteSpace(cp.Mode) ? "full" : cp.Mode;
+            options.SandboxDir = cp.SandboxDir ?? "";
+            options.Port = (cp.Port >= 1024 && cp.Port <= 65535) ? cp.Port : 8888;
+            options.HasBootTask = cp.HasBootTask;
+            options.IsLegacyMigration = cp.IsLegacyMigration;
+            options.PreserveUserStoppedFlag = cp.PreserveUserStoppedFlag;
+            options.RemoveRuntimeData = cp.RemoveRuntimeData;
+            options.RemoveWorkspaceData = cp.RemoveWorkspaceData;
+            options.RemoveBackups = cp.RemoveBackups;
+            options.GooglePackEnabled = cp.GooglePackEnabled;
+            options.GoogleChannels = cp.GoogleChannels != null ? new List<string>(cp.GoogleChannels) : new List<string>();
+            options.ResumeOriginalAction = ParseSavedAction(cp.Action);
+            options.ResumeCompletedSteps = cp.CompletedSteps != null ? new List<string>(cp.CompletedSteps) : new List<string>();
+            options.ResumeFromPhase = cp.Phase ?? "installing";
+            options.ResumeNeedsHandoff = cp.NeedsHandoff ||
+                options.ResumeOriginalAction == SetupAction.FreshInstall ||
+                options.ResumeOriginalAction == SetupAction.FreshOverwrite ||
+                options.ResumeOriginalAction == SetupAction.RotatePassword;
         }
 
         void OnFormClosing(object sender, FormClosingEventArgs e)
@@ -263,6 +334,11 @@ namespace MuseUnleashedSetup
                 try { handoffServer.Dispose(); } catch { }
                 handoffServer = null;
             }
+            if (closingHandoffServer != null)
+            {
+                try { closingHandoffServer.Dispose(); } catch { }
+                closingHandoffServer = null;
+            }
         }
 
         void ClearPageControlRefs()
@@ -272,7 +348,8 @@ namespace MuseUnleashedSetup
             btnCopyRepoUrl = null;
             lblRepoUrlCopied = null;
             actionCardBindings.Clear();
-            rbUpdate = rbRepair = rbConnectMuse = rbSwitchMode = rbRotatePw = rbGooglePack = rbUninstall = null;
+            rbResume = rbFreshOverwrite = rbUpdate = rbRepair = rbConnectMuse = rbSwitchMode = rbRotatePw = rbGooglePack = rbUninstall = null;
+            btnToggleRecoveryView = null;
             btnFinishRepair = null;
             fullCard = sbCard = null;
             fullTop = sbTop = null;
@@ -299,7 +376,7 @@ namespace MuseUnleashedSetup
             handoffStatusIconBox = null;
             lblHandoffCodeCaption = lblHandoffCodeValue = lblHandoffStatus = lblHandoffFbNote = lblHandoffCopyFeedback = null;
             txtTrigger = null;
-            btnCopyTrigger = btnFallbackFile = btnApprove = btnReject = null;
+            btnCopyTrigger = btnRefreshPairing = btnFallbackFile = btnApprove = btnReject = null;
         }
 
         void DisposeAndClearContent()
@@ -548,9 +625,12 @@ namespace MuseUnleashedSetup
 
         bool NeedsCloudHandoffForAction()
         {
-            return options.Action == SetupAction.FreshInstall ||
-                options.Action == SetupAction.RotatePassword ||
-                options.Action == SetupAction.ConnectMuse;
+            SetupAction eff = EffectiveAction();
+            return eff == SetupAction.FreshInstall ||
+                eff == SetupAction.FreshOverwrite ||
+                eff == SetupAction.RotatePassword ||
+                eff == SetupAction.ConnectMuse ||
+                (options.Action == SetupAction.ResumeInterrupted && options.ResumeNeedsHandoff);
         }
 
         void ToggleLanguage()
@@ -609,6 +689,7 @@ namespace MuseUnleashedSetup
                 if (handoffStep2 != null) handoffStep2.BodyText = UiStrings.T("HandoffStep2");
                 if (handoffStep3 != null) handoffStep3.BodyText = UiStrings.T("HandoffStep3");
                 if (btnCopyTrigger != null) { btnCopyTrigger.Text = UiStrings.T("BtnCopyTrigger"); btnCopyTrigger.RefreshThemeFont(); }
+                if (btnRefreshPairing != null) { btnRefreshPairing.Text = UiStrings.T("BtnRefreshPairing"); btnRefreshPairing.RefreshThemeFont(); }
                 if (btnFallbackFile != null) { btnFallbackFile.Text = UiStrings.T("BtnFallbackFile"); btnFallbackFile.RefreshThemeFont(); }
                 if (btnApprove != null) { btnApprove.Text = UiStrings.T("BtnApprove"); btnApprove.RefreshThemeFont(); }
                 if (btnReject != null) { btnReject.Text = UiStrings.T("BtnReject"); btnReject.RefreshThemeFont(); }
@@ -617,7 +698,7 @@ namespace MuseUnleashedSetup
                 {
                     lblHandoffCopyFeedback.Font = MuseFonts.BodyMedium;
                     if (!string.IsNullOrEmpty(lblHandoffCopyFeedback.Text))
-                        lblHandoffCopyFeedback.Text = UiStrings.T("HandoffCopied");
+                        lblHandoffCopyFeedback.Text = UiStrings.T(handoffCopyFeedbackKey);
                 }
                 if (lblHandoffCodeCaption != null) { lblHandoffCodeCaption.Font = MuseFonts.SmallBold; lblHandoffCodeCaption.Text = UiStrings.T("HandoffCodeLabel"); }
                 if (txtTrigger != null && !string.IsNullOrEmpty(handoffTriggerFallbackKey))
@@ -639,7 +720,9 @@ namespace MuseUnleashedSetup
         {
             if (currentPage == 1)
             {
-                if (rbUpdate != null && rbUpdate.Checked) selectedActionRadio = SetupAction.Update;
+                if (rbResume != null && rbResume.Checked) selectedActionRadio = SetupAction.ResumeInterrupted;
+                else if (rbFreshOverwrite != null && rbFreshOverwrite.Checked) selectedActionRadio = SetupAction.FreshOverwrite;
+                else if (rbUpdate != null && rbUpdate.Checked) selectedActionRadio = SetupAction.Update;
                 else if (rbRepair != null && rbRepair.Checked) selectedActionRadio = SetupAction.Repair;
                 else if (rbConnectMuse != null && rbConnectMuse.Checked) selectedActionRadio = SetupAction.ConnectMuse;
                 else if (rbSwitchMode != null && rbSwitchMode.Checked) selectedActionRadio = SetupAction.SwitchMode;
@@ -1059,6 +1142,9 @@ namespace MuseUnleashedSetup
             }
             foreach (string w in preflight.Warnings)
             {
+                if (preflight.InterruptedCheckpointFound &&
+                    w != null && w.StartsWith("An unfinished previous install journal was detected", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 AddCheckRow(checkList, iconRows, MuseIconKind.WarnCircle, w, MusePalette.Warn);
             }
 
@@ -1101,6 +1187,27 @@ namespace MuseUnleashedSetup
                 };
                 iconRows.Add(errRow);
                 statusCard.Controls.Add(errRow);
+            }
+            else if (preflight.InterruptedCheckpointFound)
+            {
+                statusCard.FillColor = MusePalette.WarnBg;
+                statusCard.BorderColor = MusePalette.WarnBorder;
+                statusCard.AccentBarColor = MusePalette.WarnAccent;
+                MuseIconRow warnRow = new MuseIconRow
+                {
+                    IconKind = MuseIconKind.WarnCircle,
+                    IconSizeDip = 18,
+                    VerticalPadDip = 1,
+                    TitleText = UiStrings.T("PreflightInterruptedTitle"),
+                    BodyText = UiStrings.T("PreflightInterruptedBody"),
+                    TitleColor = MusePalette.Warn,
+                    BodyColor = MusePalette.InkPrimary,
+                    BackColor = MusePalette.WarnBg,
+                    Dock = DockStyle.Top,
+                    Margin = Padding.Empty
+                };
+                iconRows.Add(warnRow);
+                statusCard.Controls.Add(warnRow);
             }
             else
             {
@@ -1191,14 +1298,30 @@ namespace MuseUnleashedSetup
             AddStackItem(list, row);
         }
 
-        // ==================== PAGE 1: MANAGE EXISTING SETUP ====================
+        string FriendlyActionName(string actionName)
+        {
+            string key = "ActionName_" + (string.IsNullOrWhiteSpace(actionName) ? "FreshInstall" : actionName.Trim());
+            string val = UiStrings.T(key);
+            return val == key ? UiStrings.T("ActionName_FreshInstall") : val;
+        }
+
+        // ==================== PAGE 1: RECOVERY OR MANAGE EXISTING SETUP ====================
         void RenderActionPage()
         {
+            if (preflight.InterruptedCheckpointFound && !showingFullActionsDespiteInterrupt)
+            {
+                RenderRecoveryActionPage();
+                return;
+            }
+
             lblHeader.Text = UiStrings.T("ActionTitle");
             btnBack.Visible = true;
             btnNext.Visible = true;
             btnNext.Enabled = true;
             btnNext.Text = UiStrings.T("BtnNext");
+
+            if (selectedActionRadio == SetupAction.ResumeInterrupted)
+                selectedActionRadio = SetupAction.Update;
 
             TableLayoutPanel stack = (TableLayoutPanel)CreateScrollStack();
             List<Label> wrapLabels = new List<Label>();
@@ -1211,8 +1334,8 @@ namespace MuseUnleashedSetup
             introCard.AccentBarColor = MusePalette.Primary;
             introCard.AccentBarWidth = 4f;
             introCard.DrawSoftShadow = false;
-            introCard.Padding = DipPad(20, 12, 16, 12);
-            introCard.Margin = new Padding(0, 0, 0, Dip(12));
+            introCard.Padding = DipPad(20, 10, 16, 10);
+            introCard.Margin = new Padding(0, 0, 0, Dip(10));
             introCard.AutoSize = true;
             introCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
 
@@ -1292,7 +1415,7 @@ namespace MuseUnleashedSetup
             introCard.Controls.Add(introInner);
             AddStackItem(stack, introCard);
 
-            // Six regular interactive cards in a clean 2x3 grid + full-width danger Uninstall card below
+            // Balanced 2x4 grid of interactive action cards (fits fixed 920x796 with zero vertical scroll)
             actionCardBindings.Clear();
             List<Label> gridDescLabels = new List<Label>();
             TableLayoutPanel actionGrid = new TableLayoutPanel
@@ -1301,7 +1424,7 @@ namespace MuseUnleashedSetup
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = MusePalette.CanvasBg,
                 ColumnCount = 2,
-                RowCount = 3,
+                RowCount = 4,
                 Margin = new Padding(0, 0, 0, Dip(2))
             };
             actionGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
@@ -1309,16 +1432,45 @@ namespace MuseUnleashedSetup
             actionGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             actionGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             actionGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            actionGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            rbUpdate = AddActionCardToGrid(actionGrid, 0, 0, gridDescLabels, SetupAction.Update, "ActUpdateTitle", "ActUpdateDesc", false, DipPad(0, 0, 6, 8));
-            rbRepair = AddActionCardToGrid(actionGrid, 1, 0, gridDescLabels, SetupAction.Repair, "ActRepairTitle", "ActRepairDesc", false, DipPad(6, 0, 0, 8));
-            rbConnectMuse = AddActionCardToGrid(actionGrid, 0, 1, gridDescLabels, SetupAction.ConnectMuse, "ActConnectMuseTitle", "ActConnectMuseDesc", false, DipPad(0, 0, 6, 8));
-            rbSwitchMode = AddActionCardToGrid(actionGrid, 1, 1, gridDescLabels, SetupAction.SwitchMode, "ActSwitchModeTitle", "ActSwitchModeDesc", false, DipPad(6, 0, 0, 8));
-            rbRotatePw = AddActionCardToGrid(actionGrid, 0, 2, gridDescLabels, SetupAction.RotatePassword, "ActRotatePasswordTitle", "ActRotatePasswordDesc", false, DipPad(0, 0, 6, 8));
-            rbGooglePack = AddActionCardToGrid(actionGrid, 1, 2, gridDescLabels, SetupAction.ManageGooglePack, "ActGooglePackTitle", "ActGooglePackDesc", false, DipPad(6, 0, 0, 8));
+            rbUpdate = AddActionCardToGrid(actionGrid, 0, 0, gridDescLabels, SetupAction.Update, "ActUpdateTitle", "ActUpdateDesc", false, DipPad(0, 0, 6, 6), DipPad(14, 9, 12, 9));
+            rbRepair = AddActionCardToGrid(actionGrid, 1, 0, gridDescLabels, SetupAction.Repair, "ActRepairTitle", "ActRepairDesc", false, DipPad(6, 0, 0, 6), DipPad(14, 9, 12, 9));
+            rbConnectMuse = AddActionCardToGrid(actionGrid, 0, 1, gridDescLabels, SetupAction.ConnectMuse, "ActConnectMuseTitle", "ActConnectMuseDesc", false, DipPad(0, 0, 6, 6), DipPad(14, 9, 12, 9));
+            rbSwitchMode = AddActionCardToGrid(actionGrid, 1, 1, gridDescLabels, SetupAction.SwitchMode, "ActSwitchModeTitle", "ActSwitchModeDesc", false, DipPad(6, 0, 0, 6), DipPad(14, 9, 12, 9));
+            rbRotatePw = AddActionCardToGrid(actionGrid, 0, 2, gridDescLabels, SetupAction.RotatePassword, "ActRotatePasswordTitle", "ActRotatePasswordDesc", false, DipPad(0, 0, 6, 6), DipPad(14, 9, 12, 9));
+            rbGooglePack = AddActionCardToGrid(actionGrid, 1, 2, gridDescLabels, SetupAction.ManageGooglePack, "ActGooglePackTitle", "ActGooglePackDesc", false, DipPad(6, 0, 0, 6), DipPad(14, 9, 12, 9));
+            rbFreshOverwrite = AddActionCardToGrid(actionGrid, 0, 3, gridDescLabels, SetupAction.FreshOverwrite, "ActFreshOverwriteTitle", "ActFreshOverwriteShortDesc", false, DipPad(0, 0, 6, 0), DipPad(14, 9, 12, 9));
+            rbUninstall = AddActionCardToGrid(actionGrid, 1, 3, gridDescLabels, SetupAction.Uninstall, "ActUninstallTitle", "ActUninstallDesc", true, DipPad(6, 0, 0, 0), DipPad(14, 9, 12, 9));
             AddStackItem(stack, actionGrid);
 
-            rbUninstall = AddActionCard(stack, wrapLabels, SetupAction.Uninstall, "ActUninstallTitle", "ActUninstallDesc", true);
+            if (preflight.InterruptedCheckpointFound)
+            {
+                FlowLayoutPanel backRecRow = new FlowLayoutPanel
+                {
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    BackColor = MusePalette.CanvasBg,
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = false,
+                    Margin = DipPad(0, 8, 0, 0)
+                };
+                btnToggleRecoveryView = new MuseButton
+                {
+                    Text = UiStrings.T("BtnBackToRecovery"),
+                    Variant = MuseButtonVariant.Secondary,
+                    AutoSize = true,
+                    Margin = Padding.Empty
+                };
+                btnToggleRecoveryView.Click += delegate
+                {
+                    showingFullActionsDespiteInterrupt = false;
+                    selectedActionRadio = SetupAction.ResumeInterrupted;
+                    RenderPage(1);
+                };
+                backRecRow.Controls.Add(btnToggleRecoveryView);
+                AddStackItem(stack, backRecRow);
+            }
 
             UpdateActionCardStyles();
             contentPanel.Controls.Add(stack);
@@ -1338,16 +1490,208 @@ namespace MuseUnleashedSetup
                 int bodyW = Math.Max(260, innerW - Dip(64));
                 foreach (Label wl in wrapLabels)
                     wl.MaximumSize = new Size(bodyW, 0);
-                int gridColW = Math.Max(180, (innerW - Dip(12)) / 2 - Dip(60));
+                int gridColW = Math.Max(180, (innerW - Dip(12)) / 2 - Dip(54));
                 foreach (Label gl in gridDescLabels)
                     gl.MaximumSize = new Size(gridColW, 0);
             };
         }
 
-        RadioButton AddActionCardToGrid(TableLayoutPanel grid, int col, int row, List<Label> descTracker, SetupAction action, string titleKey, string descKey, bool isDanger, Padding margin)
+        void RenderRecoveryActionPage()
+        {
+            lblHeader.Text = UiStrings.T("RecoveryTitle");
+            btnBack.Visible = true;
+            btnNext.Visible = true;
+            btnNext.Enabled = true;
+            btnNext.Text = UiStrings.T("BtnNext");
+
+            SetupCheckpoint cp = preflight.InterruptedCheckpoint ?? new SetupCheckpoint();
+            string phase = (cp.Phase ?? "installing").Trim().ToLowerInvariant();
+            string cpRoot = !string.IsNullOrWhiteSpace(cp.InstallRoot) ? cp.InstallRoot : (!string.IsNullOrWhiteSpace(preflight.ExistingInstallRoot) ? preflight.ExistingInstallRoot : @"C:\MuseUnleashed");
+            string cpMode = !string.IsNullOrWhiteSpace(cp.Mode) ? cp.Mode : "full";
+            int doneCount = cp.CompletedSteps != null ? cp.CompletedSteps.Count : 0;
+
+            if (selectedActionRadio != SetupAction.ResumeInterrupted &&
+                selectedActionRadio != SetupAction.FreshOverwrite &&
+                selectedActionRadio != SetupAction.Uninstall)
+            {
+                selectedActionRadio = SetupAction.ResumeInterrupted;
+            }
+
+            TableLayoutPanel stack = (TableLayoutPanel)CreateScrollStack();
+            List<Label> wrapLabels = new List<Label>();
+
+            RoundedCardPanel summaryCard = new RoundedCardPanel();
+            summaryCard.CornerRadius = 12f;
+            summaryCard.FillColor = MusePalette.WarnBg;
+            summaryCard.BorderColor = MusePalette.WarnBorder;
+            summaryCard.AccentBarColor = MusePalette.WarnAccent;
+            summaryCard.AccentBarWidth = 4.5f;
+            summaryCard.DrawSoftShadow = false;
+            summaryCard.Padding = DipPad(20, 14, 18, 14);
+            summaryCard.Margin = new Padding(0, 0, 0, Dip(14));
+            summaryCard.AutoSize = true;
+            summaryCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+
+            TableLayoutPanel sumInner = new TableLayoutPanel();
+            sumInner.Dock = DockStyle.Fill;
+            sumInner.AutoSize = true;
+            sumInner.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            sumInner.BackColor = MusePalette.WarnBg;
+            sumInner.ColumnCount = 1;
+            sumInner.RowCount = 0;
+            sumInner.Margin = Padding.Empty;
+            sumInner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+            FlowLayoutPanel pillsRow = new FlowLayoutPanel();
+            pillsRow.AutoSize = true;
+            pillsRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            pillsRow.BackColor = MusePalette.WarnBg;
+            pillsRow.FlowDirection = FlowDirection.LeftToRight;
+            pillsRow.WrapContents = true;
+            pillsRow.Margin = new Padding(0, 0, 0, Dip(8));
+
+            pillsRow.Controls.Add(new MusePillBadge
+            {
+                Text = UiStrings.F("ActionLocationLabel", cpRoot),
+                FillColor = MusePalette.Surface,
+                BorderColor = MusePalette.WarnBorder,
+                TextColor = MusePalette.InkPrimary,
+                Margin = new Padding(0, 0, 8, 4)
+            });
+            pillsRow.Controls.Add(new MusePillBadge
+            {
+                Text = UiStrings.F("ActionModeLabel", FriendlyModeName(cpMode)),
+                FillColor = MusePalette.Surface,
+                BorderColor = MusePalette.WarnBorder,
+                TextColor = MusePalette.InkPrimary,
+                Margin = new Padding(0, 0, 8, 4)
+            });
+            if (phase == "handoff")
+            {
+                pillsRow.Controls.Add(new MusePillBadge
+                {
+                    Text = UiStrings.T("RecoveryHandoffPill"),
+                    FillColor = MusePalette.PrimaryLight,
+                    BorderColor = MusePalette.BorderStrong,
+                    TextColor = MusePalette.PrimaryHover,
+                    Margin = new Padding(0, 0, 0, 4)
+                });
+            }
+            else
+            {
+                pillsRow.Controls.Add(new MusePillBadge
+                {
+                    Text = UiStrings.F("RecoveryStagePillFmt", FriendlyActionName(cp.Action)),
+                    FillColor = MusePalette.Surface,
+                    BorderColor = MusePalette.WarnBorder,
+                    TextColor = MusePalette.Warn,
+                    Margin = new Padding(0, 0, 8, 4)
+                });
+                pillsRow.Controls.Add(new MusePillBadge
+                {
+                    Text = UiStrings.F("RecoveryProgressPillFmt", doneCount),
+                    FillColor = MusePalette.Surface,
+                    BorderColor = MusePalette.WarnBorder,
+                    TextColor = MusePalette.InkSecondary,
+                    Margin = new Padding(0, 0, 0, 4)
+                });
+            }
+            AddStackItem(sumInner, pillsRow);
+
+            string promptKey = "RecoveryPromptInstalling";
+            if (phase == "handoff") promptKey = "RecoveryPromptHandoff";
+            else if (phase == "uninstalling") promptKey = "RecoveryPromptUninstalling";
+            else if (phase == "failed") promptKey = "RecoveryPromptFailed";
+
+            Label lblPrompt = new Label
+            {
+                Text = UiStrings.T(promptKey),
+                Font = MuseFonts.Body,
+                ForeColor = MusePalette.InkPrimary,
+                BackColor = MusePalette.WarnBg,
+                AutoSize = true,
+                UseMnemonic = false,
+                Margin = Padding.Empty
+            };
+            wrapLabels.Add(lblPrompt);
+            AddStackItem(sumInner, lblPrompt);
+
+            if (phase == "failed" && !string.IsNullOrWhiteSpace(cp.LastError))
+            {
+                string safeHint = InstallEngine.MaskSecrets(cp.LastError).Replace("\r\n", " ").Replace("\r", " ").Replace("\n", " ");
+                if (safeHint.Length > 180) safeHint = safeHint.Substring(0, 177) + "...";
+                Label lblErrHint = new Label
+                {
+                    Text = UiStrings.F("RecoveryLastErrorHintFmt", safeHint),
+                    Font = MuseFonts.Small,
+                    ForeColor = MusePalette.DangerHover,
+                    BackColor = MusePalette.WarnBg,
+                    AutoSize = true,
+                    UseMnemonic = false,
+                    Margin = new Padding(0, Dip(6), 0, 0)
+                };
+                wrapLabels.Add(lblErrHint);
+                AddStackItem(sumInner, lblErrHint);
+            }
+
+            summaryCard.Controls.Add(sumInner);
+            AddStackItem(stack, summaryCard);
+
+            actionCardBindings.Clear();
+            string resumeDescKey = "ActResumeDescInstalling";
+            if (phase == "handoff") resumeDescKey = "ActResumeDescHandoff";
+            else if (phase == "uninstalling") resumeDescKey = "ActResumeDescUninstalling";
+
+            rbResume = AddActionCard(stack, wrapLabels, SetupAction.ResumeInterrupted, "ActResumeTitle", resumeDescKey, false);
+            rbFreshOverwrite = AddActionCard(stack, wrapLabels, SetupAction.FreshOverwrite, "ActFreshOverwriteTitle", "ActFreshOverwriteDesc", false);
+            rbUninstall = AddActionCard(stack, wrapLabels, SetupAction.Uninstall, "ActAbortUninstallTitle", "ActAbortUninstallDesc", true);
+
+            if (preflight.ExistingInstallFound)
+            {
+                FlowLayoutPanel toggleRow = new FlowLayoutPanel
+                {
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    BackColor = MusePalette.CanvasBg,
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = false,
+                    Margin = DipPad(0, 10, 0, 0)
+                };
+                btnToggleRecoveryView = new MuseButton
+                {
+                    Text = UiStrings.T("BtnShowAllActions"),
+                    Variant = MuseButtonVariant.Secondary,
+                    AutoSize = true,
+                    Margin = Padding.Empty
+                };
+                btnToggleRecoveryView.Click += delegate
+                {
+                    showingFullActionsDespiteInterrupt = true;
+                    selectedActionRadio = SetupAction.Update;
+                    RenderPage(1);
+                };
+                toggleRow.Controls.Add(btnToggleRecoveryView);
+                AddStackItem(stack, toggleRow);
+            }
+
+            UpdateActionCardStyles();
+            contentPanel.Controls.Add(stack);
+
+            contentResizeAction = delegate
+            {
+                int innerW = GetContentInnerWidth();
+                ApplyScrollStackWidth(stack, innerW);
+                pillsRow.MaximumSize = new Size(Math.Max(240, innerW - Dip(44)), 0);
+                int bodyW = Math.Max(260, innerW - Dip(64));
+                foreach (Label wl in wrapLabels)
+                    wl.MaximumSize = new Size(bodyW, 0);
+            };
+        }
+
+        RadioButton AddActionCardToGrid(TableLayoutPanel grid, int col, int row, List<Label> descTracker, SetupAction action, string titleKey, string descKey, bool isDanger, Padding margin, Padding cardPadding)
         {
             RoundedCardPanel card;
-            RadioButton rb = BuildActionCardControl(descTracker, action, titleKey, descKey, isDanger, margin, out card);
+            RadioButton rb = BuildActionCardControl(descTracker, action, titleKey, descKey, isDanger, margin, cardPadding, out card);
             card.Dock = DockStyle.Fill;
             grid.Controls.Add(card, col, row);
             return rb;
@@ -1356,19 +1700,19 @@ namespace MuseUnleashedSetup
         RadioButton AddActionCard(TableLayoutPanel stack, List<Label> wrapLabels, SetupAction action, string titleKey, string descKey, bool isDanger)
         {
             RoundedCardPanel card;
-            RadioButton rb = BuildActionCardControl(wrapLabels, action, titleKey, descKey, isDanger, new Padding(0, 0, 0, Dip(4)), out card);
+            RadioButton rb = BuildActionCardControl(wrapLabels, action, titleKey, descKey, isDanger, new Padding(0, 0, 0, Dip(10)), DipPad(18, 13, 16, 13), out card);
             AddStackItem(stack, card);
             return rb;
         }
 
-        RadioButton BuildActionCardControl(List<Label> descTracker, SetupAction action, string titleKey, string descKey, bool isDanger, Padding margin, out RoundedCardPanel card)
+        RadioButton BuildActionCardControl(List<Label> descTracker, SetupAction action, string titleKey, string descKey, bool isDanger, Padding margin, Padding cardPadding, out RoundedCardPanel card)
         {
             card = new RoundedCardPanel();
             card.CornerRadius = 12f;
             card.DrawSoftShadow = false;
             card.AccentBarWidth = 0f;
             card.Cursor = Cursors.Hand;
-            card.Padding = DipPad(16, 11, 14, 11);
+            card.Padding = cardPadding;
             card.Margin = margin;
             card.AutoSize = true;
             card.AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -1853,7 +2197,7 @@ namespace MuseUnleashedSetup
             else if (txtSandboxPath != null) txtSandboxPath.Enabled = isSandbox;
             if (btnBrowseSandbox != null) btnBrowseSandbox.Enabled = isSandbox;
 
-            if (options.Action == SetupAction.FreshInstall)
+            if (options.Action == SetupAction.FreshInstall || options.Action == SetupAction.FreshOverwrite)
             {
                 string fullRoot = @"C:\MuseUnleashed";
                 string fullSb = @"C:\MuseUnleashed\workspace";
@@ -1980,6 +2324,31 @@ namespace MuseUnleashedSetup
         internal void TestClickCopyRepoUrl() { CopyConsentRepoUrl(); }
         internal bool TestFinishHasRepairButton { get { return btnFinishRepair != null && !btnFinishRepair.IsDisposed && btnFinishRepair.Visible; } }
         internal void TestClickFinishRepairButton() { if (btnFinishRepair != null && !btnFinishRepair.IsDisposed) StartRepairFromFinish(); }
+        internal bool TestRecoveryViewActive { get { return currentPage == 1 && preflight.InterruptedCheckpointFound && !showingFullActionsDespiteInterrupt; } }
+        internal bool TestHasResumeAction { get { return rbResume != null && !rbResume.IsDisposed && rbResume.Visible; } }
+        internal bool TestHasFreshOverwriteAction { get { return rbFreshOverwrite != null && !rbFreshOverwrite.IsDisposed && rbFreshOverwrite.Visible; } }
+        internal SetupAction TestSelectedAction { get { return selectedActionRadio; } }
+        internal SetupAction TestOptionsAction { get { return options.Action; } }
+        internal bool TestInstallPathReadOnly { get { return txtInstallPath != null && txtInstallPath.ReadOnly; } }
+        internal void TestToggleRecoveryView(bool showAll)
+        {
+            showingFullActionsDespiteInterrupt = showAll;
+            selectedActionRadio = showAll ? SetupAction.Update : SetupAction.ResumeInterrupted;
+            RenderPage(1);
+        }
+        internal void TestSimulateHandoffCompletedOnce()
+        {
+            handoffState = "done";
+            handoffReleased = true;
+            SetupCheckpointStore.Clear(
+                options.InteractiveUserProfile,
+                options.ElevatedAccountMismatch,
+                options.InstallRoot,
+                options.PreviousInstallRootToClean);
+            preflight.InterruptedCheckpointFound = false;
+            ApplyHandoffStateUi();
+            TriggerContentReflow();
+        }
         internal void TestSelectAction(SetupAction action)
         {
             selectedActionRadio = action;
@@ -2430,7 +2799,7 @@ namespace MuseUnleashedSetup
         {
             StopPulseTimer();
             completedSteps.Clear();
-            totalExpectedSteps = ExpectedStepCount(options.Action);
+            totalExpectedSteps = ExpectedStepCount(EffectiveAction());
             activeStepId = "";
             subStepTicks = 0;
             lastOutcome = null;
@@ -2741,6 +3110,8 @@ namespace MuseUnleashedSetup
                 uiToolTip.SetToolTip(lblProgStatus, "");
                 SetCopyErrorVisible(false);
                 if (lblCopyFeedback != null) lblCopyFeedback.Text = "";
+                if (!NeedsCloudHandoffForAction())
+                    preflight.InterruptedCheckpointFound = false;
                 btnNext.Enabled = true;
             }
             else
@@ -2915,7 +3286,10 @@ namespace MuseUnleashedSetup
         void RenderHandoffPage()
         {
             lblHeader.Text = UiStrings.T("HandoffTitle");
-            btnBack.Visible = (options.Action == SetupAction.ConnectMuse || handoffFromFinish);
+            btnBack.Visible = (options.Action == SetupAction.ConnectMuse ||
+                handoffFromFinish ||
+                (options.Action == SetupAction.ResumeInterrupted &&
+                 string.Equals(options.ResumeFromPhase, "handoff", StringComparison.OrdinalIgnoreCase)));
             btnNext.Visible = true;
             btnNext.Enabled = true;
             btnNext.Text = UiStrings.T("BtnNext");
@@ -3022,11 +3396,17 @@ namespace MuseUnleashedSetup
                     if (!string.IsNullOrEmpty(txtTrigger.Text))
                     {
                         Clipboard.SetText(txtTrigger.Text);
+                        handoffCopyFeedbackKey = "HandoffCopied";
                         if (lblHandoffCopyFeedback != null)
-                            lblHandoffCopyFeedback.Text = UiStrings.T("HandoffCopied");
+                            lblHandoffCopyFeedback.Text = UiStrings.T(handoffCopyFeedbackKey);
                     }
                 }
                 catch { }
+            };
+            btnRefreshPairing = new MuseButton { Text = UiStrings.T("BtnRefreshPairing"), Variant = MuseButtonVariant.Secondary, IconKind = MuseIconKind.Link, AutoSize = true, Margin = DipPad(0, 0, 10, 4) };
+            btnRefreshPairing.Click += delegate
+            {
+                RefreshHandoffSession();
             };
             btnFallbackFile = new MuseButton { Text = UiStrings.T("BtnFallbackFile"), Variant = MuseButtonVariant.Secondary, IconKind = MuseIconKind.FolderOpen, AutoSize = true, Margin = DipPad(0, 0, 12, 4) };
             btnFallbackFile.Click += delegate
@@ -3045,6 +3425,7 @@ namespace MuseUnleashedSetup
                 Text = ""
             };
             copyRow.Controls.Add(btnCopyTrigger);
+            copyRow.Controls.Add(btnRefreshPairing);
             copyRow.Controls.Add(btnFallbackFile);
             copyRow.Controls.Add(lblHandoffCopyFeedback);
             AddStackItem(inner, copyRow);
@@ -3142,16 +3523,31 @@ namespace MuseUnleashedSetup
             btnApprove.Click += delegate
             {
                 if (handoffServer != null && handoffServer.Approve())
+                {
+                    handoffState = "approved";
                     btnApprove.Enabled = false;
+                    if (btnCopyTrigger != null) btnCopyTrigger.Enabled = false;
+                    ApplyHandoffStateUi();
+                    TriggerContentReflow();
+                }
             };
             btnReject = new MuseButton { Text = UiStrings.T("BtnReject"), Variant = MuseButtonVariant.Secondary, AutoSize = true, Enabled = false, Margin = new Padding(0, 0, 0, 4) };
             btnReject.Click += delegate
             {
-                if (handoffServer != null) handoffServer.Reject();
+                HandoffServer rejecting = handoffServer;
+                handoffServer = null;
+                if (closingHandoffServer != null && closingHandoffServer != rejecting)
+                {
+                    try { closingHandoffServer.Dispose(); } catch { }
+                }
+                closingHandoffServer = rejecting;
+                if (rejecting != null) rejecting.Reject();
                 handoffState = "rejected";
                 btnApprove.Enabled = false;
                 btnReject.Enabled = false;
+                if (btnCopyTrigger != null) btnCopyTrigger.Enabled = false;
                 ApplyHandoffStateUi();
+                TriggerContentReflow();
             };
             approveRow.Controls.Add(btnApprove);
             approveRow.Controls.Add(btnReject);
@@ -3214,6 +3610,25 @@ namespace MuseUnleashedSetup
                     badgeCloudState.BorderColor = MusePalette.BorderStrong;
                     badgeCloudState.TextColor = MusePalette.Primary;
                     badgeCloudState.Text = UiStrings.T("StatusCloudIncomingPill");
+                }
+            }
+            else if (handoffState == "approved")
+            {
+                bg = MusePalette.PrimaryLight;
+                border = MusePalette.Primary;
+                accent = MusePalette.Primary;
+                handoffStatusIcon = MuseIconKind.RunningDot;
+                showCode = true;
+                lblHandoffCodeValue.Text = handoffLastCode;
+                lblHandoffStatus.Text = UiStrings.T("HandoffApproved");
+                lblHandoffStatus.Font = MuseFonts.BodyMedium;
+                if (badgeCloudState != null)
+                {
+                    badgeCloudState.IconKind = MuseIconKind.RunningDot;
+                    badgeCloudState.FillColor = MusePalette.PrimaryLight;
+                    badgeCloudState.BorderColor = MusePalette.BorderStrong;
+                    badgeCloudState.TextColor = MusePalette.Primary;
+                    badgeCloudState.Text = UiStrings.T("StatusCloudApprovedPill");
                 }
             }
             else if (handoffState == "done")
@@ -3295,6 +3710,22 @@ namespace MuseUnleashedSetup
             if (lblHandoffStatus != null) lblHandoffStatus.BackColor = bg;
         }
 
+        void RefreshHandoffSession()
+        {
+            handoffLastCode = "";
+            handoffLastPeer = "";
+            if (btnApprove != null) btnApprove.Enabled = false;
+            if (btnReject != null) btnReject.Enabled = false;
+            StartHandoffServer();
+            if (handoffServer != null)
+            {
+                handoffCopyFeedbackKey = "HandoffRefreshed";
+                if (lblHandoffCopyFeedback != null)
+                    lblHandoffCopyFeedback.Text = UiStrings.T(handoffCopyFeedbackKey);
+            }
+            TriggerContentReflow();
+        }
+
         void StartHandoffServer()
         {
             StopHandoffServer();
@@ -3305,6 +3736,7 @@ namespace MuseUnleashedSetup
                 handoffState = "unavailable";
                 if (txtTrigger != null) txtTrigger.Text = UiStrings.T(handoffTriggerFallbackKey);
                 if (btnCopyTrigger != null) btnCopyTrigger.Enabled = false;
+                if (btnRefreshPairing != null) btnRefreshPairing.Enabled = false;
                 ApplyHandoffStateUi();
                 return;
             }
@@ -3315,45 +3747,59 @@ namespace MuseUnleashedSetup
                 handoffState = "unavailable";
                 if (txtTrigger != null) txtTrigger.Text = UiStrings.T(handoffTriggerFallbackKey);
                 if (btnCopyTrigger != null) btnCopyTrigger.Enabled = false;
+                if (btnRefreshPairing != null) btnRefreshPairing.Enabled = false;
                 ApplyHandoffStateUi();
                 return;
             }
             if (btnCopyTrigger != null) btnCopyTrigger.Enabled = false;
+            if (btnRefreshPairing != null) btnRefreshPairing.Enabled = true;
             try
             {
-                handoffServer = new HandoffServer(
+                HandoffServer createdServer = new HandoffServer(
                     lastOutcome.TailscaleIp, 8887, options.Port, options.Mode,
                     Environment.MachineName, BuildInfo.CommitSha,
                     lastOutcome.GeneratedOrCurrentPassword, 600);
-                handoffServer.IncomingRequest += delegate(string code, string peer)
+                handoffServer = createdServer;
+                createdServer.IncomingRequest += delegate(string code, string peer)
                 {
                     SafeBeginInvoke(delegate
                     {
+                        if (handoffServer != createdServer) return;
                         handoffState = "incoming";
                         handoffLastCode = code;
                         handoffLastPeer = peer;
+                        if (btnCopyTrigger != null) btnCopyTrigger.Enabled = false;
                         ApplyHandoffStateUi();
                         if (btnApprove != null) btnApprove.Enabled = true;
                         if (btnReject != null) btnReject.Enabled = true;
                         TriggerContentReflow();
                     });
                 };
-                handoffServer.CompletedOnce += delegate
+                createdServer.CompletedOnce += delegate
                 {
                     SafeBeginInvoke(delegate
                     {
+                        if (handoffServer != createdServer) return;
+                        handoffServer = null;
                         handoffState = "done";
                         handoffReleased = true;
+                        SetupCheckpointStore.Clear(
+                            options.InteractiveUserProfile,
+                            options.ElevatedAccountMismatch,
+                            options.InstallRoot,
+                            options.PreviousInstallRootToClean);
+                        preflight.InterruptedCheckpointFound = false;
                         if (btnApprove != null) btnApprove.Enabled = false;
                         if (btnReject != null) btnReject.Enabled = false;
+                        if (btnCopyTrigger != null) btnCopyTrigger.Enabled = false;
                         ApplyHandoffStateUi();
                         TriggerContentReflow();
                     });
                 };
-                handoffServer.Start();
+                createdServer.Start();
                 handoffTriggerFallbackKey = "";
                 handoffState = "waiting";
-                if (txtTrigger != null) txtTrigger.Text = handoffServer.TriggerSentence;
+                if (txtTrigger != null) txtTrigger.Text = createdServer.TriggerSentence;
                 if (btnCopyTrigger != null) btnCopyTrigger.Enabled = true;
                 ApplyHandoffStateUi();
             }
@@ -3381,22 +3827,24 @@ namespace MuseUnleashedSetup
             btnNext.Variant = MuseButtonVariant.Primary;
             btnNext.Text = UiStrings.T("BtnClose");
 
+            SetupAction eff = EffectiveAction();
             bool pcOk = lastOutcome != null && lastOutcome.Success;
-            bool isPreservedAction = (options.Action == SetupAction.Update || options.Action == SetupAction.Repair || options.Action == SetupAction.SwitchMode);
+            bool isPreservedAction = (eff == SetupAction.Update || eff == SetupAction.Repair || eff == SetupAction.SwitchMode);
             string headingKey;
             if (!pcOk) headingKey = "FinishHeadingFail";
-            else if (options.Action == SetupAction.Uninstall) headingKey = "FinishHeadingUninst";
-            else if (options.Action == SetupAction.ManageGooglePack) headingKey = "FinishHeadingGoogle";
-            else if (handoffReleased && (options.Action == SetupAction.ConnectMuse || isPreservedAction)) headingKey = "FinishHeadingPaired";
-            else if (options.Action == SetupAction.Update) headingKey = "FinishHeadingUpdated";
-            else if (options.Action == SetupAction.Repair) headingKey = "FinishHeadingRepaired";
-            else if (options.Action == SetupAction.SwitchMode) headingKey = "FinishHeadingSwitched";
+            else if (eff == SetupAction.Uninstall) headingKey = "FinishHeadingUninst";
+            else if (eff == SetupAction.ManageGooglePack) headingKey = "FinishHeadingGoogle";
+            else if (handoffReleased && (eff == SetupAction.ConnectMuse || isPreservedAction)) headingKey = "FinishHeadingPaired";
+            else if (eff == SetupAction.Update) headingKey = "FinishHeadingUpdated";
+            else if (eff == SetupAction.Repair) headingKey = "FinishHeadingRepaired";
+            else if (eff == SetupAction.SwitchMode) headingKey = "FinishHeadingSwitched";
+            else if (eff == SetupAction.FreshOverwrite) headingKey = "FinishHeadingOverwrite";
             else headingKey = "FinishHeadingSuccess";
 
             string cloudPillText;
             Color cloudBg, cloudBorder, cloudInk;
             MuseIconKind cloudIcon;
-            if (options.Action == SetupAction.Uninstall || options.Action == SetupAction.ManageGooglePack)
+            if (eff == SetupAction.Uninstall || eff == SetupAction.ManageGooglePack)
             {
                 cloudPillText = UiStrings.F("FinishCloudPillFmt", UiStrings.T("FinishCloudNa"));
                 cloudBg = MusePalette.SurfaceMuted;
@@ -3591,13 +4039,13 @@ namespace MuseUnleashedSetup
             };
             AddStackItem(nextList, lblNextTitle);
 
-            if (options.Action == SetupAction.Uninstall)
+            if (eff == SetupAction.Uninstall)
             {
                 MuseIconRow r = new MuseIconRow { IconKind = MuseIconKind.CheckCircle, IconSizeDip = 20, BodyText = UiStrings.T("FinishNextUninst"), BodyColor = MusePalette.InkPrimary, BackColor = MusePalette.Surface };
                 iconRows.Add(r);
                 AddStackItem(nextList, r);
             }
-            else if (options.Action == SetupAction.ManageGooglePack)
+            else if (eff == SetupAction.ManageGooglePack)
             {
                 MuseIconRow r = new MuseIconRow { IconKind = MuseIconKind.InfoCircle, IconSizeDip = 20, BodyText = UiStrings.T("FinishNextGoogle"), BodyColor = MusePalette.InkPrimary, BackColor = MusePalette.Surface };
                 iconRows.Add(r);
@@ -3605,9 +4053,9 @@ namespace MuseUnleashedSetup
             }
             else if (pcOk && isPreservedAction && !handoffReleased)
             {
-                string step1Key = options.Action == SetupAction.Update
+                string step1Key = eff == SetupAction.Update
                     ? "FinishNextUpdate1"
-                    : (options.Action == SetupAction.Repair ? "FinishNextRepair1" : "FinishNextSwitch1");
+                    : (eff == SetupAction.Repair ? "FinishNextRepair1" : "FinishNextSwitch1");
                 MuseIconRow r1 = new MuseIconRow { IconKind = MuseIconKind.CheckCircle, IconSizeDip = 20, BodyText = UiStrings.T(step1Key), BodyColor = MusePalette.InkPrimary, BackColor = MusePalette.Surface, Margin = new Padding(0, 0, 0, 6) };
                 MuseIconRow r2 = new MuseIconRow { IconKind = MuseIconKind.InfoCircle, IconSizeDip = 20, BodyText = UiStrings.T("FinishNextPreserved2"), BodyColor = MusePalette.InkSecondary, BackColor = MusePalette.Surface, Margin = new Padding(0, 0, 0, 10) };
                 iconRows.Add(r1);
@@ -3803,21 +4251,21 @@ namespace MuseUnleashedSetup
             if (currentPage == 1) RenderPage(0);
             else if (currentPage == 2 || currentPage == 3 || currentPage == 4)
             {
-                if (preflight.ExistingInstallFound)
+                if (preflight.ExistingInstallFound || preflight.InterruptedCheckpointFound)
                 {
                     ResetOptionsFromPreflight();
                     modePageSelectedMode = "";
                 }
-                RenderPage(preflight.ExistingInstallFound ? 1 : 0);
+                RenderPage((preflight.ExistingInstallFound || preflight.InterruptedCheckpointFound) ? 1 : 0);
             }
             else if (currentPage == 5)
             {
-                if (preflight.ExistingInstallFound)
+                if (preflight.ExistingInstallFound || preflight.InterruptedCheckpointFound)
                 {
                     ResetOptionsFromPreflight();
                     modePageSelectedMode = "";
                 }
-                RenderPage(preflight.ExistingInstallFound ? 1 : 2);
+                RenderPage((preflight.ExistingInstallFound || preflight.InterruptedCheckpointFound) ? 1 : 2);
             }
             else if (currentPage == 6)
             {
@@ -3827,7 +4275,9 @@ namespace MuseUnleashedSetup
                     handoffFromFinish = false;
                     RenderPage(7);
                 }
-                else if (options.Action == SetupAction.ConnectMuse)
+                else if (options.Action == SetupAction.ConnectMuse ||
+                         (options.Action == SetupAction.ResumeInterrupted &&
+                          string.Equals(options.ResumeFromPhase, "handoff", StringComparison.OrdinalIgnoreCase)))
                 {
                     RenderPage(1);
                 }
@@ -3859,7 +4309,7 @@ namespace MuseUnleashedSetup
             if (currentPage == 0)
             {
                 if (!preflight.CanProceed) return;
-                if (preflight.ExistingInstallFound)
+                if (preflight.InterruptedCheckpointFound || preflight.ExistingInstallFound)
                     RenderPage(1);
                 else
                 {
@@ -3873,8 +4323,58 @@ namespace MuseUnleashedSetup
             if (currentPage == 1)
             {
                 CaptureCurrentPageInputs();
+                if (rbResume != null && rbResume.Checked)
+                {
+                    ApplyInterruptedCheckpointToOptions();
+                    options.Action = SetupAction.ResumeInterrupted;
+                    handoffFromFinish = false;
+                    handoffReleased = false;
+                    if (string.Equals(options.ResumeFromPhase, "handoff", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (InstallEngine.IsHandoffResumableOnDisk(options.InstallRoot))
+                        {
+                            engine.EnsureBridgeStartedForHandoff(options);
+                            lastOutcome = engine.PrepareExistingPairingOutcome(options);
+                            RenderPage(6);
+                        }
+                        else
+                        {
+                            options.ResumeFromPhase = "installing";
+                            options.ResumeCompletedSteps.RemoveAll(delegate(string s)
+                            {
+                                return string.Equals(s, "tray_and_acl", StringComparison.OrdinalIgnoreCase) ||
+                                       string.Equals(s, "verify_bridge", StringComparison.OrdinalIgnoreCase);
+                            });
+                            if (!ConfirmLegacySeedIfNeeded()) return;
+                            RenderPage(5);
+                        }
+                    }
+                    else
+                    {
+                        if (options.ResumeOriginalAction != SetupAction.Uninstall && !ConfirmLegacySeedIfNeeded())
+                            return;
+                        RenderPage(5);
+                    }
+                    return;
+                }
+                if (rbFreshOverwrite != null && rbFreshOverwrite.Checked)
+                {
+                    string prevRoot = !string.IsNullOrWhiteSpace(preflight.ExistingInstallRoot)
+                        ? preflight.ExistingInstallRoot
+                        : (preflight.InterruptedCheckpoint != null ? preflight.InterruptedCheckpoint.InstallRoot : "");
+                    ResetOptionsFromPreflight();
+                    options.Action = SetupAction.FreshOverwrite;
+                    options.PreviousInstallRootToClean = prevRoot;
+                    options.PreserveUserStoppedFlag = false;
+                    handoffFromFinish = false;
+                    handoffReleased = false;
+                    modePageSelectedMode = "";
+                    if (string.IsNullOrEmpty(options.InstallRoot)) options.InstallRoot = @"C:\MuseUnleashed";
+                    RenderPage(2);
+                    return;
+                }
                 ResetOptionsFromPreflight();
-                if (rbUpdate.Checked)
+                if (rbUpdate != null && rbUpdate.Checked)
                 {
                     options.Action = SetupAction.Update;
                     handoffFromFinish = false;
@@ -3882,7 +4382,7 @@ namespace MuseUnleashedSetup
                     if (!ConfirmLegacySeedIfNeeded() || !ConfirmBusyKernelsIfAny()) return;
                     RenderPage(5);
                 }
-                else if (rbRepair.Checked)
+                else if (rbRepair != null && rbRepair.Checked)
                 {
                     options.Action = SetupAction.Repair;
                     handoffFromFinish = false;
@@ -3898,7 +4398,7 @@ namespace MuseUnleashedSetup
                     lastOutcome = engine.PrepareExistingPairingOutcome(options);
                     RenderPage(6);
                 }
-                else if (rbSwitchMode.Checked)
+                else if (rbSwitchMode != null && rbSwitchMode.Checked)
                 {
                     options.Action = SetupAction.SwitchMode;
                     handoffFromFinish = false;
@@ -3906,7 +4406,7 @@ namespace MuseUnleashedSetup
                     modePageSelectedMode = "";
                     RenderPage(2);
                 }
-                else if (rbRotatePw.Checked)
+                else if (rbRotatePw != null && rbRotatePw.Checked)
                 {
                     options.Action = SetupAction.RotatePassword;
                     handoffFromFinish = false;
@@ -3918,12 +4418,12 @@ namespace MuseUnleashedSetup
                     if (!ConfirmBusyKernelsIfAny()) return;
                     RenderPage(5);
                 }
-                else if (rbGooglePack.Checked)
+                else if (rbGooglePack != null && rbGooglePack.Checked)
                 {
                     options.Action = SetupAction.ManageGooglePack;
                     RenderPage(3);
                 }
-                else if (rbUninstall.Checked)
+                else if (rbUninstall != null && rbUninstall.Checked)
                 {
                     options.Action = SetupAction.Uninstall;
                     RenderPage(4);
@@ -3954,8 +4454,19 @@ namespace MuseUnleashedSetup
                     MessageBox.Show(err, UiStrings.T("WindowTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error);
                     return;
                 }
-                if (!ConfirmLegacySeedIfNeeded()) return;
-                if (options.Action == SetupAction.SwitchMode && !ConfirmBusyKernelsIfAny()) return;
+                if (options.Action == SetupAction.FreshOverwrite)
+                {
+                    DialogResult owAns = MessageBox.Show(
+                        UiStrings.T("ConfirmFreshOverwrite"), UiStrings.T("WindowTitle"),
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                    if (owAns != DialogResult.Yes) return;
+                    if (!ConfirmLegacySeedIfNeeded() || !ConfirmBusyKernelsIfAny()) return;
+                }
+                else
+                {
+                    if (!ConfirmLegacySeedIfNeeded()) return;
+                    if (options.Action == SetupAction.SwitchMode && !ConfirmBusyKernelsIfAny()) return;
+                }
                 RenderPage(5);
                 return;
             }
@@ -3985,6 +4496,19 @@ namespace MuseUnleashedSetup
             }
             if (currentPage == 6)
             {
+                if (!handoffReleased && options.Action != SetupAction.ConnectMuse && !handoffFromFinish)
+                {
+                    DialogResult skipAns = MessageBox.Show(
+                        UiStrings.T("ConfirmSkipHandoff"), UiStrings.T("WindowTitle"),
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                    if (skipAns != DialogResult.Yes) return;
+                    SetupCheckpointStore.Clear(
+                        options.InteractiveUserProfile,
+                        options.ElevatedAccountMismatch,
+                        options.InstallRoot,
+                        options.PreviousInstallRootToClean);
+                    preflight.InterruptedCheckpointFound = false;
+                }
                 RenderPage(7);
                 return;
             }

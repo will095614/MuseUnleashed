@@ -22,6 +22,8 @@ namespace MuseUnleashedSetup
     enum SetupAction
     {
         FreshInstall,
+        FreshOverwrite,
+        ResumeInterrupted,
         Update,
         Repair,
         ConnectMuse,
@@ -42,8 +44,16 @@ namespace MuseUnleashedSetup
         public string InteractiveUser = "";
         public string InteractiveUserSid = "";
         public string InteractiveUserProfile = "";
+        public bool ElevatedAccountMismatch = false;
         public bool IsLegacyMigration = false;
         public bool PreserveUserStoppedFlag = false;
+
+        // Resume / Overwrite options
+        public SetupAction ResumeOriginalAction = SetupAction.FreshInstall;
+        public List<string> ResumeCompletedSteps = new List<string>();
+        public string ResumeFromPhase = "";
+        public bool ResumeNeedsHandoff = false;
+        public string PreviousInstallRootToClean = "";
 
         // Uninstall options
         public bool RemoveRuntimeData = true;
@@ -354,6 +364,112 @@ namespace MuseUnleashedSetup
             return rc;
         }
 
+        internal static bool IsPayloadDeployedForCurrentCommit(string installRoot)
+        {
+            if (string.IsNullOrWhiteSpace(installRoot) || !Directory.Exists(installRoot)) return false;
+            try
+            {
+                string commitPath = Path.Combine(installRoot, @"MuseBridge\build-commit.txt");
+                if (!File.Exists(commitPath)) return false;
+                string deployed = File.ReadAllText(commitPath, Encoding.UTF8).TrimStart('\uFEFF').Trim();
+                if (!string.Equals(deployed, BuildInfo.CommitSha, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                string[] required = new string[] {
+                    @"MuseBridge\MuseBridgeTray.cs",
+                    @"MuseBridge\CompanionForm.cs",
+                    @"MuseBridge\JupyterConfig\build_jupyter_config.py",
+                    @"scripts\check-all.py"
+                };
+                foreach (string rel in required)
+                {
+                    if (!File.Exists(Path.Combine(installRoot, rel))) return false;
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        internal static bool IsVenvAndKernelspecHealthy(string venvDir)
+        {
+            if (string.IsNullOrWhiteSpace(venvDir) || !Directory.Exists(venvDir)) return false;
+            string venvPy = Path.Combine(venvDir, @"Scripts\python.exe");
+            string venvJup = Path.Combine(venvDir, @"Scripts\jupyter.exe");
+            string kernelJson = Path.Combine(venvDir, @"share\jupyter\kernels\python3\kernel.json");
+            if (!File.Exists(venvPy) || !File.Exists(venvJup) || !File.Exists(kernelJson)) return false;
+            try
+            {
+                string outText;
+                string errText;
+                int rc = RunHiddenStreams(venvPy, "-c \"import jupyterlab, ipykernel; print('OK')\"", 15000, out outText, out errText, null);
+                return rc == 0 && string.Equals((outText ?? "").Trim(), "OK", StringComparison.Ordinal);
+            }
+            catch { return false; }
+        }
+
+        internal static bool IsHandoffResumableOnDisk(string installRoot)
+        {
+            return Preflight.IsHandoffArtifactsIntact(installRoot);
+        }
+
+        public static bool IsPortListeningLocal(string tsIp, int port)
+        {
+            if (string.IsNullOrWhiteSpace(tsIp) || port < 1 || port > 65535) return false;
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://" + tsIp + ":" + port + "/login");
+                req.Timeout = 2000;
+                req.Proxy = null;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                {
+                    return resp.StatusCode == HttpStatusCode.OK;
+                }
+            }
+            catch { return false; }
+        }
+
+        public void EnsureBridgeStartedForHandoff(InstallOptions opt)
+        {
+            if (opt == null || string.IsNullOrWhiteSpace(opt.InstallRoot)) return;
+            try
+            {
+                string tsIp = QueryCurrentTailscaleIp(opt.InstallRoot);
+                if (!string.IsNullOrEmpty(tsIp) && IsPortListeningLocal(tsIp, opt.Port))
+                    return;
+                string outText;
+                RunHidden(@"C:\Windows\System32\schtasks.exe", "/run /tn \"MuseBridge-Login\"", 10000, out outText, null);
+            }
+            catch { }
+        }
+
+        SetupCheckpoint CreateCheckpoint(InstallOptions opt, SetupAction effectiveAction, string installRoot, string sandboxDir, string phase, bool needsHandoff, IEnumerable<string> initialCompleted)
+        {
+            SetupCheckpoint cp = new SetupCheckpoint();
+            cp.SessionId = Guid.NewGuid().ToString("N").Substring(0, 12);
+            cp.Action = effectiveAction.ToString();
+            cp.Phase = phase;
+            cp.InstallRoot = installRoot;
+            cp.Mode = string.IsNullOrWhiteSpace(opt.Mode) ? "full" : opt.Mode.Trim().ToLowerInvariant();
+            cp.SandboxDir = sandboxDir ?? "";
+            cp.Port = opt.Port;
+            cp.HasBootTask = opt.HasBootTask;
+            cp.IsLegacyMigration = opt.IsLegacyMigration;
+            cp.PreserveUserStoppedFlag = opt.PreserveUserStoppedFlag;
+            cp.NeedsHandoff = needsHandoff;
+            cp.HandoffCompleted = false;
+            cp.Commit = BuildInfo.CommitSha;
+            cp.StartedUtc = DateTime.UtcNow.ToString("o");
+            cp.RemoveRuntimeData = opt.RemoveRuntimeData;
+            cp.RemoveWorkspaceData = opt.RemoveWorkspaceData;
+            cp.RemoveBackups = opt.RemoveBackups;
+            cp.GooglePackEnabled = opt.GooglePackEnabled;
+            cp.GoogleChannels = opt.GoogleChannels != null ? new List<string>(opt.GoogleChannels) : new List<string>();
+            if (initialCompleted != null)
+            {
+                foreach (string s in initialCompleted) cp.AddCompletedStep(s);
+            }
+            return cp;
+        }
+
         public InstallOutcome Execute(InstallOptions opt)
         {
             InstallOutcome outcome = new InstallOutcome();
@@ -362,9 +478,14 @@ namespace MuseUnleashedSetup
             // Remove any leftover temp handoff firewall rule from prior interrupted runs.
             HandoffServer.RemoveTempFirewallRule();
 
-            if (opt.Action == SetupAction.Uninstall)
-                return ExecuteUninstall(opt, outcome);
-            if (opt.Action == SetupAction.ManageGooglePack)
+            bool isResume = (opt.Action == SetupAction.ResumeInterrupted);
+            SetupAction effectiveAction = isResume ? opt.ResumeOriginalAction : opt.Action;
+            if (effectiveAction == SetupAction.ResumeInterrupted || effectiveAction == SetupAction.ConnectMuse)
+                effectiveAction = SetupAction.FreshInstall;
+
+            if (effectiveAction == SetupAction.Uninstall)
+                return ExecuteUninstall(opt, outcome, isResume);
+            if (effectiveAction == SetupAction.ManageGooglePack)
                 return ExecuteManageGooglePack(opt, outcome);
 
             string installRoot = Path.GetFullPath(opt.InstallRoot).TrimEnd('\\');
@@ -383,75 +504,161 @@ namespace MuseUnleashedSetup
                 return outcome;
             }
 
-            bool existedBefore = opt.Action != SetupAction.FreshInstall && (
+            bool isOverwrite = (effectiveAction == SetupAction.FreshOverwrite);
+            bool needsHandoff = (effectiveAction == SetupAction.FreshInstall ||
+                effectiveAction == SetupAction.FreshOverwrite ||
+                effectiveAction == SetupAction.RotatePassword ||
+                (isResume && opt.ResumeNeedsHandoff));
+            HashSet<string> prevCompleted = new HashSet<string>(
+                isResume && opt.ResumeCompletedSteps != null ? opt.ResumeCompletedSteps : new List<string>(),
+                StringComparer.OrdinalIgnoreCase);
+
+            bool existedBefore = effectiveAction != SetupAction.FreshInstall && (
                 File.Exists(Path.Combine(trayDir, "MuseBridgeTray.settings.json")) ||
                 File.Exists(Path.Combine(trayDir, "MuseBridgeTray.exe")) ||
                 File.Exists(Path.Combine(trayDir, "jupyter-password.txt")) ||
                 File.Exists(Path.Combine(configDir, "jupyter_server_config.json")) ||
                 File.Exists(Path.Combine(installRoot, @"jupyter\config.json")));
-            string journalPath = Path.Combine(trayDir, "install-journal.json");
             string pausePath = Path.Combine(trayDir, "watchdog_pause_until.txt");
+
+            SetupCheckpoint cp = CreateCheckpoint(opt, effectiveAction, installRoot, sandboxDir, "installing", needsHandoff, prevCompleted);
+            Action<string, bool> saveCheckpointStep = delegate(string stepId, bool completed)
+            {
+                cp.CurrentStep = stepId;
+                if (completed) cp.AddCompletedStep(stepId);
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, Directory.Exists(trayDir));
+            };
 
             try
             {
+                // Persist checkpoint BEFORE creating installRoot so even early crashes are detected!
+                saveCheckpointStep("payload", false);
+
+                if (isOverwrite)
+                {
+                    opt.PreserveUserStoppedFlag = false;
+                    if (!string.IsNullOrWhiteSpace(opt.PreviousInstallRootToClean))
+                    {
+                        try
+                        {
+                            string prevRoot = Path.GetFullPath(opt.PreviousInstallRootToClean.Trim()).TrimEnd('\\');
+                            if (!string.Equals(prevRoot, installRoot, StringComparison.OrdinalIgnoreCase))
+                            {
+                                StopRunningBridgeForUpdate(prevRoot);
+                                string prevJournal = SetupCheckpointStore.GetJournalMirrorPath(prevRoot);
+                                if (!string.IsNullOrEmpty(prevJournal) && File.Exists(prevJournal))
+                                    TryDeleteFile(prevJournal);
+                            }
+                        }
+                        catch { }
+                    }
+                    TryDeleteFile(Path.Combine(trayDir, "user_stopped.flag"));
+                }
+
                 Directory.CreateDirectory(installRoot);
                 Directory.CreateDirectory(trayDir);
                 secondaryLogPath = Path.Combine(trayDir, "install.log");
-                Log("=== Starting MuseUnleashed Setup action=" + opt.Action + " mode=" + opt.Mode +
-                    " root=" + installRoot + " commit=" + BuildInfo.CommitSha + " ===");
+                Log("=== Starting MuseUnleashed Setup action=" + opt.Action + " effective=" + effectiveAction +
+                    " resume=" + isResume + " mode=" + opt.Mode + " root=" + installRoot + " commit=" + BuildInfo.CommitSha + " ===");
 
                 // Pause watchdog during install/update (never Disable-ScheduledTask).
                 try { File.WriteAllText(pausePath, DateTime.UtcNow.AddMinutes(15).ToString("o")); } catch { }
 
-                // Write journal for clean interruption/resume tracking.
-                WriteJsonFile(journalPath, new Dictionary<string, object>
-                {
-                    { "action", opt.Action.ToString() },
-                    { "mode", opt.Mode },
-                    { "started_utc", DateTime.UtcNow.ToString("o") },
-                    { "commit", BuildInfo.CommitSha }
-                });
+                // Mirror initial checkpoint into <installRoot>\MuseBridge\Tray\install-journal.json
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, true);
 
                 // Backup existing install OUTSIDE installRoot before overwriting anything!
                 if (existedBefore)
                 {
                     outcome.BackupDir = CreateExternalBackup(installRoot, trayDir, opt.InteractiveUserSid);
+                    cp.BackupDir = outcome.BackupDir;
+                    SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, true);
                     Log("Created ACL-protected external backup at " + outcome.BackupDir);
                 }
 
                 // Step 1: Payload extraction & integrity check
+                saveCheckpointStep("payload", false);
                 ReportStep(outcome, "payload", "Payload verification & deployment", "RUN", "Verifying payload SHA256...");
-                DeployVerifiedPayload(installRoot);
-                ReportStep(outcome, "payload", "Payload verification & deployment", "PASS", "All repo files verified and deployed.");
+                if (isResume && prevCompleted.Contains("payload") && IsPayloadDeployedForCurrentCommit(installRoot))
+                {
+                    ReportStep(outcome, "payload", "Payload verification & deployment", "PASS", "Verified previously deployed files (resumed).");
+                }
+                else
+                {
+                    DeployVerifiedPayload(installRoot);
+                    ReportStep(outcome, "payload", "Payload verification & deployment", "PASS", "All repo files verified and deployed.");
+                }
+                saveCheckpointStep("payload", true);
 
                 // Step 2: Python 3.11+ native runtime
+                saveCheckpointStep("python", false);
                 ReportStep(outcome, "python", "Python 3.11+ native runtime", "RUN", "Checking native Python...");
                 string pythonExe = EnsureNativePython(opt.InteractiveUserProfile);
                 ReportStep(outcome, "python", "Python 3.11+ native runtime", "PASS", "Native Python ready: " + pythonExe);
+                saveCheckpointStep("python", true);
 
                 // Step 3: Tailscale
+                saveCheckpointStep("tailscale", false);
                 ReportStep(outcome, "tailscale", "Tailscale client and Tailnet IP", "RUN", "Checking Tailscale...");
                 string tsIp = EnsureTailscaleReady();
                 outcome.TailscaleIp = tsIp;
                 ReportStep(outcome, "tailscale", "Tailscale client and Tailnet IP", "PASS", "Tailscale online: " + tsIp);
+                saveCheckpointStep("tailscale", true);
 
                 // Step 4: Venv + JupyterLab + isolated JupyterConfig
+                saveCheckpointStep("venv_jupyter", false);
                 ReportStep(outcome, "venv_jupyter", "Isolated Python venv & JupyterLab", "RUN", "Preparing venv and JupyterLab...");
-                EnsureVenvAndJupyter(pythonExe, venvDir, opt.InteractiveUserProfile);
-                ReportStep(outcome, "venv_jupyter", "Isolated Python venv & JupyterLab", "PASS", "Isolated venv and native python3 kernelspec ready.");
+                if (isResume && prevCompleted.Contains("venv_jupyter") && IsVenvAndKernelspecHealthy(venvDir))
+                {
+                    ReportStep(outcome, "venv_jupyter", "Isolated Python venv & JupyterLab", "PASS", "Verified existing isolated venv and native python3 kernelspec (resumed).");
+                }
+                else
+                {
+                    EnsureVenvAndJupyter(pythonExe, venvDir, opt.InteractiveUserProfile);
+                    ReportStep(outcome, "venv_jupyter", "Isolated Python venv & JupyterLab", "PASS", "Isolated venv and native python3 kernelspec ready.");
+                }
+                saveCheckpointStep("venv_jupyter", true);
 
                 // Step 5: Locked password + isolated JupyterConfig
+                saveCheckpointStep("password", false);
                 ReportStep(outcome, "password", "Locked Jupyter password & isolated config", "RUN", "Configuring password and isolated JupyterConfig...");
                 string pwFile = Path.Combine(trayDir, "jupyter-password.txt");
                 string isolatedJson = Path.Combine(configDir, "jupyter_server_config.json");
                 string legacyJupyterJson = !string.IsNullOrEmpty(opt.InteractiveUserProfile)
                     ? Path.Combine(opt.InteractiveUserProfile, @".jupyter\jupyter_server_config.json")
                     : "";
-                bool needGeneratePw = (opt.Action == SetupAction.FreshInstall || opt.Action == SetupAction.RotatePassword);
+                bool needGeneratePw = (effectiveAction == SetupAction.FreshInstall ||
+                    effectiveAction == SetupAction.FreshOverwrite ||
+                    effectiveAction == SetupAction.RotatePassword);
                 string activePassword = "";
-                string pwStepSummary;
+                string pwStepSummary = "";
+                bool reusedResumedPassword = false;
 
-                if (needGeneratePw)
+                if (isResume && needGeneratePw && prevCompleted.Contains("password") && File.Exists(pwFile) && File.Exists(isolatedJson))
+                {
+                    try
+                    {
+                        string existingPw = File.ReadAllText(pwFile, Encoding.UTF8).TrimStart('\uFEFF').Trim();
+                        if (existingPw.Length >= 32)
+                        {
+                            WritePasswordFileStrictAcl(pwFile, existingPw, opt.InteractiveUserSid);
+                            VerifyPasswordHashMatches(venvDir, configDir, pwFile);
+                            activePassword = existingPw;
+                            outcome.PasswordIsLocked = true;
+                            outcome.PasswordPreservedWithoutPlaintext = false;
+                            outcome.PasswordStatusNote = "";
+                            pwStepSummary = "Verified previously generated 36-char locked password (resumed).";
+                            reusedResumedPassword = true;
+                        }
+                    }
+                    catch (Exception resPwEx)
+                    {
+                        Log("Could not reuse previous resumed password (" + MaskSecrets(resPwEx.Message) + "); generating a fresh locked password.");
+                        reusedResumedPassword = false;
+                    }
+                }
+
+                if (!reusedResumedPassword && needGeneratePw)
                 {
                     activePassword = GenerateLockedPassword(36);
                     outcome.PasswordIsLocked = true;
@@ -462,7 +669,7 @@ namespace MuseUnleashedSetup
                     VerifyPasswordHashMatches(venvDir, configDir, pwFile);
                     pwStepSummary = "Generated 36-char locked password and verified hash match.";
                 }
-                else
+                else if (!reusedResumedPassword)
                 {
                     // Update / Repair / SwitchMode / legacy migration: NEVER silently regenerate a password!
                     bool hasPwFile = File.Exists(pwFile);
@@ -553,11 +760,23 @@ namespace MuseUnleashedSetup
                 // Write PC jupyter/config.json (schema v2)
                 WritePcJupyterConfig(installRoot, tsIp, pwFile, opt.Port, opt.Mode);
                 ReportStep(outcome, "password", "Locked Jupyter password & isolated config", "PASS", pwStepSummary);
+                saveCheckpointStep("password", true);
 
                 // Step 6: Tray deployment, settings v2, Start Menu shortcut, and strict ACLs
+                saveCheckpointStep("tray_and_acl", false);
                 ReportStep(outcome, "tray_and_acl", "Tray deployment, settings v2, and strict ACLs", "RUN", "Stopping running Tray if needed and deploying Tray...");
                 StopRunningBridgeForUpdate(installRoot);
-                string trayBuildMethod = DeployTrayBinary(installRoot, trayDir);
+                string trayBuildMethod;
+                if (isResume && prevCompleted.Contains("tray_and_acl") &&
+                    IsPayloadDeployedForCurrentCommit(installRoot) &&
+                    File.Exists(Path.Combine(trayDir, "MuseBridgeTray.exe")))
+                {
+                    trayBuildMethod = "reused previously compiled binary (resumed)";
+                }
+                else
+                {
+                    trayBuildMethod = DeployTrayBinary(installRoot, trayDir);
+                }
                 if (opt.Mode == "sandbox") Directory.CreateDirectory(sandboxDir);
                 WriteOrMergeTraySettings(installRoot, trayDir, opt, sandboxDir);
                 CreateStartMenuShortcut(installRoot, opt.InteractiveUserProfile, opt.Mode);
@@ -567,19 +786,25 @@ namespace MuseUnleashedSetup
                     ApplyPasswordFileStrictAcl(pwFile, opt.InteractiveUserSid);
                 ReportStep(outcome, "tray_and_acl", "Tray deployment, settings v2, and strict ACLs", "PASS",
                     "Tray deployed (" + trayBuildMethod + "), settings v2 written, strict " + opt.Mode + " ACLs applied.");
+                saveCheckpointStep("tray_and_acl", true);
 
                 // Step 7: Windows Firewall rules (MUST precede starting Jupyter externally!)
+                saveCheckpointStep("firewall", false);
                 ReportStep(outcome, "firewall", "Three Windows Firewall rules", "RUN", "Creating and verifying firewall rules...");
                 ConfigureAndVerifyFirewallRules(opt.Port);
                 ReportStep(outcome, "firewall", "Three Windows Firewall rules", "PASS", "All 3 firewall rules enabled on port " + opt.Port + ".");
+                saveCheckpointStep("firewall", true);
 
                 // Step 8: Scheduled tasks (Login, Boot, Watchdog)
+                saveCheckpointStep("scheduled_tasks", false);
                 ReportStep(outcome, "scheduled_tasks", "Scheduled tasks (Login, Boot, Watchdog)", "RUN", "Registering and verifying scheduled tasks...");
                 ConfigureAndVerifyScheduledTasks(trayDir, opt);
                 ReportStep(outcome, "scheduled_tasks", "Scheduled tasks (Login, Boot, Watchdog)", "PASS",
                     "Tasks registered with RunLevel=" + (opt.Mode == "sandbox" ? "Limited" : "Highest") + " for user " + opt.InteractiveUser + ".");
+                saveCheckpointStep("scheduled_tasks", true);
 
                 // Step 9: Start bridge & run check-all.py --json + Hidden-window audit
+                saveCheckpointStep("verify_bridge", false);
                 ReportStep(outcome, "verify_bridge", "Start bridge and run check-all", "RUN", "Starting Tray via MuseBridge-Login and verifying...");
                 try { if (File.Exists(pausePath)) File.Delete(pausePath); } catch { }
                 if (!opt.PreserveUserStoppedFlag)
@@ -591,8 +816,21 @@ namespace MuseUnleashedSetup
                 {
                     ReportStep(outcome, "verify_bridge", "Start bridge and run check-all", "SKIP", "Preserved user_stopped.flag; bridge left stopped per user intent.");
                 }
+                saveCheckpointStep("verify_bridge", true);
 
-                try { if (File.Exists(journalPath)) File.Delete(journalPath); } catch { }
+                if (needsHandoff)
+                {
+                    cp.Phase = "handoff";
+                    cp.CurrentStep = "cloud_handoff";
+                    cp.NeedsHandoff = true;
+                    cp.HandoffCompleted = false;
+                    cp.LastError = "";
+                    SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, true);
+                }
+                else
+                {
+                    SetupCheckpointStore.Clear(opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, installRoot, opt.PreviousInstallRootToClean);
+                }
                 outcome.Success = true;
             }
             catch (Exception ex)
@@ -600,6 +838,11 @@ namespace MuseUnleashedSetup
                 string safeMsg = MaskSecrets(ex.Message);
                 outcome.Success = false;
                 outcome.ErrorMessage = safeMsg;
+                cp.Phase = "failed";
+                cp.LastError = safeMsg;
+                cp.BackupDir = outcome.BackupDir;
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, Directory.Exists(trayDir));
+
                 for (int i = outcome.Steps.Count - 1; i >= 0; i--)
                 {
                     if (string.Equals(outcome.Steps[i].Status, "RUN", StringComparison.OrdinalIgnoreCase))
@@ -610,7 +853,8 @@ namespace MuseUnleashedSetup
                     }
                 }
                 Log("INSTALL FAILED: " + safeMsg);
-                if (!string.IsNullOrEmpty(outcome.BackupDir) && Directory.Exists(outcome.BackupDir))
+                if (!string.IsNullOrEmpty(outcome.BackupDir) && Directory.Exists(outcome.BackupDir) &&
+                    !isOverwrite && effectiveAction != SetupAction.FreshInstall)
                 {
                     Log("Attempting automatic rollback from backup: " + outcome.BackupDir);
                     TryRollbackFromBackup(installRoot, trayDir, configDir, venvDir, outcome.BackupDir, opt);
@@ -1794,9 +2038,12 @@ namespace MuseUnleashedSetup
 
         InstallOutcome ExecuteManageGooglePack(InstallOptions opt, InstallOutcome outcome)
         {
+            string installRoot = Path.GetFullPath(opt.InstallRoot).TrimEnd('\\');
+            SetupCheckpoint cp = CreateCheckpoint(opt, SetupAction.ManageGooglePack, installRoot, opt.SandboxDir, "installing", false, null);
             try
             {
-                string installRoot = Path.GetFullPath(opt.InstallRoot).TrimEnd('\\');
+                cp.CurrentStep = "google_pack";
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, false);
                 string statePath = Path.Combine(installRoot, @"MuseBridge\Tray\install-state.json");
                 ReportStep(outcome, "google_pack", "Save install-state.json", "RUN", "Saving optional add-on preferences...");
                 Dictionary<string, object> state = new Dictionary<string, object>();
@@ -1821,11 +2068,15 @@ namespace MuseUnleashedSetup
                 WriteJsonFile(statePath, state);
                 ReportStep(outcome, "google_pack", "Save install-state.json", "PASS",
                     "google_pack_enabled=" + opt.GooglePackEnabled + ", channels=" + (activeChannels.Length > 0 ? string.Join(",", activeChannels) : "none"));
+                SetupCheckpointStore.Clear(opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, installRoot, opt.PreviousInstallRootToClean);
                 outcome.Success = true;
             }
             catch (Exception ex)
             {
                 string safeMsg = MaskSecrets(ex.Message);
+                cp.Phase = "failed";
+                cp.LastError = safeMsg;
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, false);
                 outcome.Success = false;
                 outcome.ErrorMessage = safeMsg;
                 ReportStep(outcome, "google_pack", "Save install-state.json", "FAIL", safeMsg);
@@ -1833,13 +2084,18 @@ namespace MuseUnleashedSetup
             return outcome;
         }
 
-        InstallOutcome ExecuteUninstall(InstallOptions opt, InstallOutcome outcome)
+        InstallOutcome ExecuteUninstall(InstallOptions opt, InstallOutcome outcome, bool isResume)
         {
             string installRoot = Path.GetFullPath(opt.InstallRoot).TrimEnd('\\');
-            Log("=== Starting MuseUnleashed Uninstall for " + installRoot + " ===");
+            SetupCheckpoint cp = CreateCheckpoint(
+                opt, SetupAction.Uninstall, installRoot, opt.SandboxDir, "uninstalling", false,
+                isResume ? opt.ResumeCompletedSteps : null);
+            Log("=== Starting MuseUnleashed Uninstall for " + installRoot + (isResume ? " (resumed)" : "") + " ===");
             try
             {
                 // 1. Delete scheduled tasks FIRST so watchdog cannot relaunch Tray
+                cp.CurrentStep = "uninst_tasks";
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, false);
                 ReportStep(outcome, "uninst_tasks", "Delete scheduled tasks", "RUN", "Removing MuseBridge-* tasks...");
                 string psTasks =
                     "foreach ($t in 'MuseBridge-Login','MuseBridge-Boot','MuseBridge-Watchdog') { " +
@@ -1847,21 +2103,33 @@ namespace MuseUnleashedSetup
                 string dummy;
                 RunPsHidden(psTasks, 20000, out dummy);
                 ReportStep(outcome, "uninst_tasks", "Delete scheduled tasks", "PASS", "Scheduled tasks removed.");
+                cp.AddCompletedStep("uninst_tasks");
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, false);
 
                 // 2. Stop Tray and venv Jupyter
+                cp.CurrentStep = "uninst_procs";
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, false);
                 ReportStep(outcome, "uninst_procs", "Stop Tray & Jupyter", "RUN", "Stopping running bridge processes...");
                 StopRunningBridgeForUpdate(installRoot);
                 ReportStep(outcome, "uninst_procs", "Stop Tray & Jupyter", "PASS", "Processes stopped.");
+                cp.AddCompletedStep("uninst_procs");
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, false);
 
                 // 3. Remove firewall rules (including temp handoff rule)
+                cp.CurrentStep = "uninst_fw";
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, false);
                 ReportStep(outcome, "uninst_fw", "Delete firewall rules", "RUN", "Removing MuseBridge-* firewall rules...");
                 string psFw =
                     "foreach ($r in 'MuseBridge-Allow-Tailnet','MuseBridge-Block-LAN','MuseBridge-Block-Public','MuseBridge-Handoff-Temp') { " +
                     "  Remove-NetFirewallRule -DisplayName $r -ErrorAction SilentlyContinue }";
                 RunPsHidden(psFw, 20000, out dummy);
                 ReportStep(outcome, "uninst_fw", "Delete firewall rules", "PASS", "Firewall rules removed.");
+                cp.AddCompletedStep("uninst_fw");
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, false);
 
                 // 4. Optional local data & shortcuts cleanup
+                cp.CurrentStep = "uninst_data";
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, false);
                 ReportStep(outcome, "uninst_data", "Optional local data cleanup", "RUN", "Cleaning shortcuts and selected local folders...");
                 if (!string.IsNullOrEmpty(opt.InteractiveUserProfile))
                 {
@@ -1901,11 +2169,15 @@ namespace MuseUnleashedSetup
                 }
                 ReportStep(outcome, "uninst_data", "Optional local data cleanup", "PASS",
                     "runtime=" + opt.RemoveRuntimeData + ", workspace=" + opt.RemoveWorkspaceData + ", backups=" + opt.RemoveBackups);
+                SetupCheckpointStore.Clear(opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, installRoot, opt.PreviousInstallRootToClean);
                 outcome.Success = true;
             }
             catch (Exception ex)
             {
                 string safeMsg = MaskSecrets(ex.Message);
+                cp.Phase = "failed";
+                cp.LastError = safeMsg;
+                SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, false);
                 outcome.Success = false;
                 outcome.ErrorMessage = safeMsg;
                 ReportStep(outcome, "uninstall", "Uninstall error", "FAIL", safeMsg);

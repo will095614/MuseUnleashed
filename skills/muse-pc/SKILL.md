@@ -47,8 +47,9 @@ Run the handoff steps below once the user pastes the password-free trigger sente
 
 1. **Primary path — One-time PC-approved Tailnet pairing:**
    - Parse `<tailscale-ip>`, `<pair-port>`, and `<session-id>` from the trigger sentence (the sentence contains NO password).
-   - Run `python jupyter/handoff.py claim --host <tailscale-ip> --port <pair-port> --session <session-id> --workspace-dir <cloud-jupyter-dir> --verify-login`.
-   - When `handoff.py` prints `awaiting_pc_approval` with `verification_code`, `device_name`, and `mode`, show the **exact 6-character code, PC name, and mode** to the user in chat and ask them to verify it matches the PC Setup screen and click **Approve & Connect Once** on the PC.
+   - Run `python jupyter/handoff.py claim --host <tailscale-ip> --port <pair-port> --session <session-id> --workspace-dir <cloud-jupyter-dir> --timeout 300 --verify-login` **as a long-running background process (streaming stdout to a log or waiting on the live process)** — **never** use a short ~20s foreground timeout that kills `claim` right after it prints the 6-character code, or the PC will stay stuck on `pending_approval` and return HTTP `409 Conflict` on retry.
+   - When `handoff.py` prints `awaiting_pc_approval` with `verification_code`, `device_name`, and `mode`, keep that `claim` process alive while showing the **exact 6-character code, PC name, and mode** to the user in chat and asking them to verify it matches the PC Setup screen and click **Approve & Connect Once** on the PC.
+   - If a `claim` process ever exits early and the PC returns `409 Conflict`, tell the user to click **Decline** or **Refresh Code** on the PC and paste the new pairing message.
    - Once approved on the PC, `handoff.py` receives the password **once** (anti-replay closes the session immediately), writes `jupyter-password.txt` (`0600`), `config.json` (schema v2), and `install-state.json` (schema v1), and verifies live login via `driver.py`.
 2. **Fallback path — Restricted-ACL password file attachment:**
    - If the Tailnet pairing port is blocked by an ACL/policy, ask the user to attach `<InstallRoot>\MuseBridge\Tray\jupyter-password.txt` as a file upload (NEVER paste the password as text!) and share their Tailscale IP, port (`8888`), and mode (`full` or `sandbox`).

@@ -69,6 +69,8 @@ namespace MuseUnleashedSetup
                     { "is_admin", r.IsAdmin },
                     { "official_muse_installed", r.OfficialMuseInstalled },
                     { "official_muse_version", r.OfficialMuseVersion },
+                    { "interrupted_checkpoint_found", r.InterruptedCheckpointFound },
+                    { "interrupted_phase", r.InterruptedCheckpoint != null ? r.InterruptedCheckpoint.Phase : "" },
                     { "has_csc", r.HasCscCompiler },
                     { "blocking_errors", r.BlockingErrors },
                     { "warnings", r.Warnings },

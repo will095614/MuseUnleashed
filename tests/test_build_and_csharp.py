@@ -1873,6 +1873,345 @@ namespace MuseBridgeTray {
                 if pipe:
                     pipe.close()
 
+    def test_checkpoint_persistence_recovery_and_fresh_overwrite_ui(self):
+        """Verify secret-free checkpoint persistence, corruption/legacy resilience, self-healing
+        handoff downgrade, partial orphan detection, and Wizard Recovery / FreshOverwrite / 2x4-grid
+        UI flows in both zh-TW and en with zero vertical scrollbar and zero clipped buttons.
+        Strictly isolates %LOCALAPPDATA% via SetupCheckpointStore.TestAppDataRootOverride."""
+        driver_cs = os.path.join(self.tmp, "CheckpointRecoveryDriver.cs")
+        driver_exe = os.path.join(self.tmp, "CheckpointRecoveryDriver.exe")
+        cs_src = r'''using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Text;
+using System.Windows.Forms;
+namespace MuseUnleashedSetup {
+    static class CheckpointRecoveryDriver {
+        static void Assert(bool cond, string msg) {
+            if (!cond) throw new InvalidOperationException("ASSERT FAILED: " + msg);
+        }
+
+        static void CheckNoClippedButtons(Control root, string label) {
+            foreach (Control c in root.Controls) {
+                MuseButton mb = c as MuseButton;
+                if (mb != null && mb.Visible) {
+                    Size pref = mb.GetPreferredSize(Size.Empty);
+                    Assert(mb.Width + 2 >= pref.Width, label + " MuseButton clipped width: " + mb.Text + " w=" + mb.Width + " pref=" + pref.Width);
+                }
+                if (c.HasChildren) CheckNoClippedButtons(c, label);
+            }
+        }
+
+        static void SaveSnap(WizardForm form, string snapDir, string name) {
+            Application.DoEvents();
+            CheckNoClippedButtons(form, name);
+            if (!string.IsNullOrEmpty(snapDir)) {
+                Directory.CreateDirectory(snapDir);
+                using (Bitmap bmp = new Bitmap(form.Width, form.Height)) {
+                    form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                    bmp.Save(Path.Combine(snapDir, name + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+        }
+
+        [STAThread]
+        static int Main(string[] args) {
+            Application.EnableVisualStyles();
+            string tmpRoot = args[0];
+            string fakeAppData = Path.Combine(tmpRoot, "fake_local_appdata");
+            string fakeProfile = Path.Combine(tmpRoot, "fake_user_profile");
+            string snapDir = args.Length > 1 ? args[1] : "";
+            Directory.CreateDirectory(fakeAppData);
+            Directory.CreateDirectory(fakeProfile);
+            SetupCheckpointStore.TestAppDataRootOverride = fakeAppData;
+
+            try {
+                // 1. Save & reload rich checkpoint + verify ZERO secret leakage in JSON
+                string customRoot = Path.Combine(tmpRoot, "CustomMuse");
+                Directory.CreateDirectory(Path.Combine(customRoot, @"MuseBridge\Tray"));
+                SetupCheckpoint cp = new SetupCheckpoint {
+                    Action = "FreshInstall",
+                    Phase = "failed",
+                    InstallRoot = customRoot,
+                    Mode = "sandbox",
+                    SandboxDir = Path.Combine(customRoot, "my_ws"),
+                    Port = 8892,
+                    HasBootTask = false,
+                    NeedsHandoff = true,
+                    CurrentStep = "venv_jupyter",
+                    Commit = "abc123def456",
+                    LastError = "Boom password=NeverLeakCpPw999888777666555444333 argon2:$argon2id$v=19$m=10240$aa$bb"
+                };
+                cp.AddCompletedStep("payload");
+                cp.AddCompletedStep("python");
+                cp.AddCompletedStep("tailscale");
+                SetupCheckpointStore.Save(cp, fakeProfile, false, true);
+
+                string cpPath = Path.Combine(fakeAppData, "setup-checkpoint.json");
+                string jPath = Path.Combine(customRoot, @"MuseBridge\Tray\install-journal.json");
+                Assert(File.Exists(cpPath), "Canonical setup-checkpoint.json not created");
+                Assert(File.Exists(jPath), "Mirror install-journal.json not created");
+                string rawJson = File.ReadAllText(cpPath, Encoding.UTF8);
+                Assert(rawJson.IndexOf("NeverLeakCpPw", StringComparison.Ordinal) < 0, "Checkpoint leaked password!");
+                Assert(rawJson.IndexOf("$argon2id$", StringComparison.Ordinal) < 0, "Checkpoint leaked argon2 hash!");
+
+                bool corrupt;
+                string src;
+                SetupCheckpoint loaded = SetupCheckpointStore.TryLoadLatest(fakeProfile, false, customRoot, out corrupt, out src);
+                Assert(!corrupt && loaded != null, "Failed to reload saved checkpoint");
+                Assert(loaded.InstallRoot == customRoot, "Reloaded InstallRoot mismatch");
+                Assert(loaded.Mode == "sandbox" && loaded.Port == 8892 && !loaded.HasBootTask, "Reloaded settings mismatch");
+                Assert(loaded.HasCompletedStep("payload") && loaded.HasCompletedStep("python") && loaded.HasCompletedStep("tailscale"), "Reloaded completed steps mismatch");
+
+                // 2. Legacy 4-key install-journal.json fallback
+                string legacyDir = Path.Combine(tmpRoot, "LegacyJournalOnly");
+                string legacyJournal = Path.Combine(legacyDir, @"MuseBridge\Tray\install-journal.json");
+                Directory.CreateDirectory(Path.GetDirectoryName(legacyJournal));
+                File.WriteAllText(legacyJournal, "{\"action\":\"FreshInstall\",\"mode\":\"full\",\"started_utc\":\"2026-12-23T00:00:00Z\",\"commit\":\"old123\"}", new UTF8Encoding(false));
+                bool legCorrupt;
+                SetupCheckpoint legCp = SetupCheckpointStore.TryLoadFromFile(legacyJournal, legacyDir, out legCorrupt);
+                Assert(!legCorrupt && legCp != null, "Legacy journal failed to parse");
+                Assert(legCp.Phase == "installing" && legCp.InstallRoot == legacyDir && legCp.NeedsHandoff, "Legacy journal defaults mismatch");
+
+                // 3. Corrupt checkpoint resilience
+                SetupCheckpointStore.Clear(fakeProfile, false, customRoot, legacyDir);
+                Assert(!File.Exists(cpPath) && !File.Exists(jPath), "Clear did not delete checkpoint & mirror");
+                File.WriteAllText(cpPath, "{broken-json", new UTF8Encoding(false));
+                PreflightReport pfCorrupt = new PreflightReport {
+                    ArchitectureSupported = true, IsAdmin = true, FreeDiskMbSystemDrive = 90000,
+                    InteractiveUser = "testuser", InteractiveUserProfile = fakeProfile
+                };
+                Preflight.LoadInterruptedCheckpointIntoReport(pfCorrupt);
+                Assert(pfCorrupt.InterruptedCheckpointCorrupt && pfCorrupt.InterruptedCheckpointFound && pfCorrupt.InterruptedCheckpoint != null,
+                    "Corrupt checkpoint must synthesize safe recovery state without throwing");
+                File.Delete(cpPath);
+
+                // 4. Self-healing downgrade: phase=handoff with missing MuseBridgeTray.exe -> downgrades to installing
+                string brokenHandoffRoot = Path.Combine(tmpRoot, "BrokenHandoff");
+                Directory.CreateDirectory(brokenHandoffRoot);
+                SetupCheckpoint badHo = new SetupCheckpoint {
+                    Action = "FreshInstall", Phase = "handoff", InstallRoot = brokenHandoffRoot,
+                    Mode = "full", Port = 8888, NeedsHandoff = true, CurrentStep = "cloud_handoff"
+                };
+                badHo.AddCompletedStep("payload");
+                badHo.AddCompletedStep("tray_and_acl");
+                badHo.AddCompletedStep("verify_bridge");
+                SetupCheckpointStore.Save(badHo, fakeProfile, false, false);
+                PreflightReport pfHeal = new PreflightReport {
+                    ArchitectureSupported = true, IsAdmin = true, FreeDiskMbSystemDrive = 90000,
+                    InteractiveUser = "testuser", InteractiveUserProfile = fakeProfile
+                };
+                Preflight.LoadInterruptedCheckpointIntoReport(pfHeal);
+                Assert(pfHeal.InterruptedCheckpointFound && pfHeal.InterruptedCheckpoint.Phase == "installing",
+                    "Broken handoff checkpoint must self-heal downgrade to phase=installing");
+                Assert(!pfHeal.InterruptedCheckpoint.HasCompletedStep("tray_and_acl") && !pfHeal.InterruptedCheckpoint.HasCompletedStep("verify_bridge"),
+                    "Self-heal must remove tray_and_acl and verify_bridge from completed steps");
+                File.Delete(cpPath);
+
+                // 5. Partial orphan folder detection without checkpoint (while HasInstalledRuntime stays false for source-only!)
+                string orphanDir = Path.Combine(fakeProfile, "MuseUnleashed");
+                Directory.CreateDirectory(Path.Combine(orphanDir, "MuseBridge"));
+                File.WriteAllText(Path.Combine(orphanDir, @"MuseBridge\build-commit.txt"), "deadbeef\n");
+                Assert(!Preflight.HasInstalledRuntime(orphanDir), "Orphan build-commit.txt must NOT flip HasInstalledRuntime");
+                PreflightReport pfOrphan = new PreflightReport {
+                    ArchitectureSupported = true, IsAdmin = true, FreeDiskMbSystemDrive = 90000,
+                    InteractiveUser = "testuser", InteractiveUserProfile = fakeProfile, ExistingInstallFound = false
+                };
+                Preflight.LoadInterruptedCheckpointIntoReport(pfOrphan);
+                Assert(pfOrphan.InterruptedCheckpointFound && pfOrphan.InterruptedCheckpoint.InstallRoot == orphanDir,
+                    "Orphan partial folder must be detected as interrupted");
+                Assert(pfOrphan.InterruptedCheckpoint.HasCompletedStep("payload"), "Orphan detection should mark payload present");
+                Directory.Delete(orphanDir, true);
+
+                // 6. Wizard Scenario A (mid-install failure on custom path) + Scenario B (handoff resume & clear)
+                //    + Scenario C (normal healthy 2x4 grid) + Scenario D (existing install + toggle)
+                string intactRoot = Path.Combine(tmpRoot, "IntactHandoff");
+                Directory.CreateDirectory(Path.Combine(intactRoot, @"MuseBridge\Tray"));
+                Directory.CreateDirectory(Path.Combine(intactRoot, @"MuseBridge\JupyterConfig"));
+                File.WriteAllText(Path.Combine(intactRoot, @"MuseBridge\Tray\MuseBridgeTray.exe"), "stub");
+                File.WriteAllText(Path.Combine(intactRoot, @"MuseBridge\Tray\MuseBridgeTray.settings.json"), "{\"SchemaVersion\":2,\"Mode\":\"sandbox\",\"Port\":8888}");
+                File.WriteAllText(Path.Combine(intactRoot, @"MuseBridge\JupyterConfig\jupyter_server_config.json"), "{}");
+                File.WriteAllText(Path.Combine(intactRoot, @"MuseBridge\Tray\jupyter-password.txt"), "IntactHandoffPasswordAtLeast32Chars!!!!\n");
+
+                foreach (string lang in new string[] { "zh-TW", "en" }) {
+                    UiStrings.SetLanguage(lang);
+
+                    // Scenario A: Mid-install interrupted on custom path (ExistingInstallFound=false)
+                    PreflightReport pfA = new PreflightReport {
+                        ArchitectureSupported = true, IsAdmin = true, FreeDiskMbSystemDrive = 96000,
+                        InteractiveUser = "testuser", InteractiveUserProfile = fakeProfile,
+                        ExistingInstallFound = false,
+                        InterruptedCheckpointFound = true,
+                        InterruptedCheckpoint = loaded.Clone()
+                    };
+                    using (WizardForm form = new WizardForm(pfA)) {
+                        form.StartPosition = FormStartPosition.Manual;
+                        form.Location = new Point(-32000, -32000);
+                        form.ShowInTaskbar = false;
+                        form.Show();
+                        Application.DoEvents();
+                        if (form.Height >= 796)
+                            Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario A Page 0 overflowed vertically!");
+                        SaveSnap(form, snapDir, lang + "_p0_interrupted");
+
+                        form.TestClickNext();
+                        Application.DoEvents();
+                        Assert(form.TestCurrentPage == 1 && form.TestRecoveryViewActive, lang + " Page 0 must enter Page 1 Recovery View");
+                        Assert(form.TestHasResumeAction && form.TestHasFreshOverwriteAction, lang + " Recovery View missing Resume or FreshOverwrite");
+                        Assert(form.TestSelectedAction == SetupAction.ResumeInterrupted, lang + " Recovery View must default-select Resume");
+                        if (form.Height >= 796)
+                            Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario A Page 1 Recovery overflowed vertically!");
+                        SaveSnap(form, snapDir, lang + "_p1_recovery_install");
+
+                        form.TestSelectAction(SetupAction.FreshOverwrite);
+                        form.TestClickNext();
+                        Application.DoEvents();
+                        Assert(form.TestCurrentPage == 2 && form.TestOptionsAction == SetupAction.FreshOverwrite,
+                            lang + " FreshOverwrite must navigate to Page 2");
+                        Assert(!form.TestInstallPathReadOnly, lang + " FreshOverwrite Page 2 must keep InstallPath editable");
+                        if (lang == "zh-TW")
+                            SaveSnap(form, snapDir, lang + "_p2_overwrite");
+                        form.TestNavigateBack();
+                        Application.DoEvents();
+                        Assert(form.TestCurrentPage == 1, lang + " Back from FreshOverwrite Page 2 must return to Page 1");
+                        form.Close();
+                    }
+
+                    // Scenario B: Interrupted at Cloud Handoff -> Resume jumps straight to Page 6 & CompletedOnce clears checkpoint!
+                    SetupCheckpoint hoCp = new SetupCheckpoint {
+                        Action = "FreshInstall", Phase = "handoff", InstallRoot = intactRoot,
+                        Mode = "sandbox", Port = 8888, NeedsHandoff = true, CurrentStep = "cloud_handoff"
+                    };
+                    hoCp.AddCompletedStep("payload");
+                    hoCp.AddCompletedStep("verify_bridge");
+                    SetupCheckpointStore.Save(hoCp, fakeProfile, false, true);
+                    Assert(File.Exists(cpPath), lang + " Scenario B checkpoint not written");
+
+                    PreflightReport pfB = new PreflightReport {
+                        ArchitectureSupported = true, IsAdmin = true, FreeDiskMbSystemDrive = 96000,
+                        InteractiveUser = "testuser", InteractiveUserProfile = fakeProfile,
+                        ExistingInstallFound = true, ExistingInstallRoot = intactRoot, ExistingMode = "sandbox", ExistingPort = 8888,
+                        InterruptedCheckpointFound = true, InterruptedCheckpoint = hoCp
+                    };
+                    using (WizardForm form = new WizardForm(pfB)) {
+                        form.StartPosition = FormStartPosition.Manual;
+                        form.Location = new Point(-32000, -32000);
+                        form.ShowInTaskbar = false;
+                        form.Show();
+                        form.TestClickNext();
+                        Application.DoEvents();
+                        Assert(form.TestRecoveryViewActive, lang + " Scenario B expected Recovery View");
+                        SaveSnap(form, snapDir, lang + "_p1_recovery_handoff");
+
+                        // Toggle to full management view & back (Scenario D)
+                        form.TestToggleRecoveryView(true);
+                        Application.DoEvents();
+                        Assert(!form.TestRecoveryViewActive && form.TestHasFreshOverwriteAction, lang + " Scenario D show-all toggle failed");
+                        if (form.Height >= 796)
+                            Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario D 2x4 grid overflowed vertically!");
+                        form.TestToggleRecoveryView(false);
+                        Application.DoEvents();
+                        Assert(form.TestRecoveryViewActive, lang + " Scenario D back-to-recovery toggle failed");
+
+                        // Click Continue on Resume (handoff) -> jumps straight to Page 6!
+                        form.TestSelectAction(SetupAction.ResumeInterrupted);
+                        form.TestClickNext();
+                        Application.DoEvents();
+                        Assert(form.TestCurrentPage == 6, lang + " Scenario B Resume(handoff) must jump straight to Page 6, got " + form.TestCurrentPage);
+                        form.TestNavigateBack();
+                        Application.DoEvents();
+                        Assert(form.TestCurrentPage == 1, lang + " Back from resumed handoff Page 6 must return to Page 1");
+
+                        // Re-enter Page 6 and simulate CompletedOnce -> checkpoint must be deleted!
+                        form.TestSelectAction(SetupAction.ResumeInterrupted);
+                        form.TestClickNext();
+                        Application.DoEvents();
+                        form.TestSimulateHandoffCompletedOnce();
+                        Assert(!File.Exists(cpPath), lang + " CompletedOnce must clear setup-checkpoint.json");
+                        Assert(!File.Exists(Path.Combine(intactRoot, @"MuseBridge\Tray\install-journal.json")),
+                            lang + " CompletedOnce must clear install-journal.json");
+                        form.Close();
+                    }
+
+                    // Scenario C: Normal healthy existing install (2x4 grid including FreshOverwrite)
+                    PreflightReport pfC = new PreflightReport {
+                        ArchitectureSupported = true, IsAdmin = true, FreeDiskMbSystemDrive = 96000,
+                        InteractiveUser = "testuser", InteractiveUserProfile = fakeProfile,
+                        ExistingInstallFound = true, ExistingInstallRoot = intactRoot, ExistingMode = "full", ExistingPort = 8888,
+                        InterruptedCheckpointFound = false
+                    };
+                    using (WizardForm form = new WizardForm(pfC)) {
+                        form.StartPosition = FormStartPosition.Manual;
+                        form.Location = new Point(-32000, -32000);
+                        form.ShowInTaskbar = false;
+                        form.Show();
+                        form.TestClickNext();
+                        Application.DoEvents();
+                        Assert(form.TestCurrentPage == 1 && !form.TestRecoveryViewActive, lang + " Scenario C expected normal Page 1");
+                        Assert(form.TestHasFreshOverwriteAction, lang + " Scenario C 2x4 grid must include FreshOverwrite");
+                        if (form.Height >= 796)
+                            Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario C 2x4 grid overflowed vertically!");
+                        SaveSnap(form, snapDir, lang + "_p1_normal_2x4");
+
+                        form.TestSelectAction(SetupAction.FreshOverwrite);
+                        form.TestClickNext();
+                        Application.DoEvents();
+                        Assert(form.TestCurrentPage == 2 && form.TestOptionsAction == SetupAction.FreshOverwrite,
+                            lang + " Scenario C FreshOverwrite must enter Page 2");
+                        form.Close();
+                    }
+                }
+
+                Console.WriteLine("PASS_CHECKPOINT_AND_RECOVERY");
+                return 0;
+            } finally {
+                SetupCheckpointStore.TestAppDataRootOverride = null;
+            }
+        }
+    }
+}
+'''
+        with open(driver_cs, "w", encoding="utf-8-sig", newline="\n") as fh:
+            fh.write(cs_src)
+
+        fw = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
+        inst_dir = os.path.join(REPO_ROOT, "installer")
+        icon_ico = os.path.join(REPO_ROOT, "assets", "muse-unleashed-icon.ico")
+        icon_png = os.path.join(REPO_ROOT, "assets", "muse-unleashed-icon.png")
+        cs_files = [
+            os.path.join(inst_dir, f)
+            for f in ("BuildInfo.cs", "UiStrings.cs", "MuseTheme.cs", "Preflight.cs", "HandoffServer.cs", "InstallEngine.cs", "WizardForm.cs")
+        ] + [driver_cs]
+        cres = subprocess.run(
+            [
+                CSC64, "/nologo", "/warn:4", "/warnaserror", "/target:exe", "/codepage:65001",
+                "/win32icon:%s" % icon_ico,
+                "/resource:%s,MuseUnleashed.app-icon.ico" % icon_ico,
+                "/resource:%s,MuseUnleashed.app-icon.png" % icon_png,
+                "/out:%s" % driver_exe,
+                "/reference:%s\\System.Windows.Forms.dll" % fw,
+                "/reference:%s\\System.Drawing.dll" % fw,
+                "/reference:%s\\System.Web.Extensions.dll" % fw,
+                "/reference:%s\\System.Management.dll" % fw,
+                "/reference:%s\\System.IO.Compression.dll" % fw,
+                "/reference:%s\\System.IO.Compression.FileSystem.dll" % fw,
+            ] + cs_files,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WIN, timeout=60,
+        )
+        self.assertEqual(cres.returncode, 0, "CheckpointRecoveryDriver compile failed:\n%s\n%s" % (cres.stdout, cres.stderr))
+
+        snap_dir = os.environ.get("MUSE_FOOLPROOF_SNAP_DIR", "")
+        cmd = [driver_exe, self.tmp]
+        if snap_dir:
+            cmd.append(snap_dir)
+        run_res = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            creationflags=NO_WIN, timeout=45,
+        )
+        self.assertEqual(run_res.returncode, 0, "CheckpointRecoveryDriver failed:\n%s\n%s" % (run_res.stdout, run_res.stderr))
+        self.assertIn("PASS_CHECKPOINT_AND_RECOVERY", run_res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -126,7 +126,7 @@ namespace MuseBridgeTray
         Label lblPairFallbackTitle, lblPairFallbackNote, lblPairPersistTitle, lblPairPersistDesc, lblPairPersistFeedback;
         TrayRoundedCard pairStatusCard;
         TextBox txtPairTrigger, txtPersistInstructions;
-        TrayButton btnPairStartStop, btnPairCopyTrigger, btnPairApprove, btnPairReject, btnPairOpenFolder, btnPairCopyPersist;
+        TrayButton btnPairStartStop, btnPairCopyTrigger, btnPairRefresh, btnPairApprove, btnPairReject, btnPairOpenFolder, btnPairCopyPersist;
 
         // Tab 3: Logs
         Label lblLogSelect, lblLogFilter, lblLogCount, lblLogFeedback;
@@ -1592,7 +1592,7 @@ namespace MuseBridgeTray
             FlowLayoutPanel pairBtnRow = new FlowLayoutPanel { Dock = DockStyle.Fill, BackColor = TrayPalette.Surface, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Padding = DipPad(0, 2, 0, 2), Margin = Padding.Empty };
             btnPairStartStop = new TrayButton { Variant = TrayButtonVariant.Primary, IconKind = TrayIconKind.Link, AutoSize = true, Margin = DipPad(0, 0, 8, 0) };
             btnPairStartStop.Click += delegate { TogglePairingSession(); };
-            btnPairCopyTrigger = new TrayButton { Variant = TrayButtonVariant.Secondary, IconKind = TrayIconKind.Copy, AutoSize = true, Enabled = false, Margin = DipPad(0, 0, 10, 0) };
+            btnPairCopyTrigger = new TrayButton { Variant = TrayButtonVariant.Secondary, IconKind = TrayIconKind.Copy, AutoSize = true, Enabled = false, Margin = DipPad(0, 0, 8, 0) };
             btnPairCopyTrigger.Click += delegate
             {
                 if (handoffServer != null && !string.IsNullOrEmpty(txtPairTrigger.Text))
@@ -1600,9 +1600,16 @@ namespace MuseBridgeTray
                     try { Clipboard.SetText(txtPairTrigger.Text); lblPairFeedback.Text = TrayStrings.T("PairCopied"); } catch { }
                 }
             };
+            btnPairRefresh = new TrayButton { Variant = TrayButtonVariant.Secondary, IconKind = TrayIconKind.Refresh, AutoSize = true, Enabled = false, Margin = DipPad(0, 0, 10, 0) };
+            btnPairRefresh.Click += delegate
+            {
+                StartPairingSession();
+                if (handoffServer != null) lblPairFeedback.Text = TrayStrings.T("PairRefreshed");
+            };
             lblPairFeedback = new Label { AutoSize = true, Font = TrayFonts.SmallBold, ForeColor = TrayPalette.SuccessHover, BackColor = TrayPalette.Surface, Padding = DipPad(2, 9, 0, 0), UseMnemonic = false };
             pairBtnRow.Controls.Add(btnPairStartStop);
             pairBtnRow.Controls.Add(btnPairCopyTrigger);
+            pairBtnRow.Controls.Add(btnPairRefresh);
             pairBtnRow.Controls.Add(lblPairFeedback);
 
             TrayInputBox trigBox = new TrayInputBox { Dock = DockStyle.Fill, ReadOnlyFillColor = TrayPalette.SurfaceMuted, Padding = DipPad(10, 6, 10, 6), Margin = DipPad(0, 2, 0, 8) };
@@ -1850,17 +1857,19 @@ namespace MuseBridgeTray
             btnPairStartStop.Text = TrayStrings.T(active ? "PairBtnStop" : "PairBtnStart");
             btnPairStartStop.Variant = active ? TrayButtonVariant.Secondary : TrayButtonVariant.Primary;
             btnPairStartStop.RefreshThemeFont();
-            btnPairCopyTrigger.Enabled = active && (pairState == "waiting" || pairState == "incoming" || pairState == "approved");
+            btnPairCopyTrigger.Enabled = active && pairState == "waiting";
+            btnPairRefresh.Enabled = active || pairState == "rejected" || pairState == "done";
 
             Color bg, border, accent;
             bool showCode = false;
             bool showApprove = false;
+            bool showReject = false;
             string statusMsg;
 
             if (pairState == "incoming")
             {
                 bg = TrayPalette.PrimaryLight; border = TrayPalette.Primary; accent = TrayPalette.Primary;
-                showCode = true; showApprove = true;
+                showCode = true; showApprove = true; showReject = true;
                 lblPairCodeVal.Text = pairLastCode;
                 string modeName = Core.Sandbox ? TrayStrings.T("ModeSandboxLabel") : TrayStrings.T("ModeFullLabel");
                 statusMsg = TrayStrings.F("PairIncomingMeta", Environment.MachineName, modeName, pairLastPeer);
@@ -1868,7 +1877,7 @@ namespace MuseBridgeTray
             else if (pairState == "approved")
             {
                 bg = TrayPalette.PrimaryLight; border = TrayPalette.Primary; accent = TrayPalette.Primary;
-                showCode = true; showApprove = false;
+                showCode = true; showApprove = false; showReject = true;
                 lblPairCodeVal.Text = pairLastCode;
                 statusMsg = TrayStrings.T("PairApproved");
             }
@@ -1915,7 +1924,7 @@ namespace MuseBridgeTray
             lblPairCodeVal.BackColor = bg; lblPairCodeVal.Visible = showCode;
             lblPairStatus.BackColor = bg; lblPairStatus.Text = statusMsg;
             btnPairApprove.Visible = showApprove; btnPairApprove.Enabled = showApprove;
-            btnPairReject.Visible = showApprove; btnPairReject.Enabled = showApprove;
+            btnPairReject.Visible = showReject; btnPairReject.Enabled = showReject;
         }
 
         // ==================== TAB 3: LOGS ====================
@@ -2264,6 +2273,7 @@ namespace MuseBridgeTray
             lblPairTitle.Font = TrayFonts.CardTitle; lblPairTitle.Text = TrayStrings.T("PairCardTitle");
             lblPairDesc.Font = TrayFonts.Small; lblPairDesc.Text = TrayStrings.T("PairCardDesc");
             btnPairCopyTrigger.Text = TrayStrings.T("PairBtnCopyTrigger"); btnPairCopyTrigger.RefreshThemeFont();
+            btnPairRefresh.Text = TrayStrings.T("PairBtnRefresh"); btnPairRefresh.RefreshThemeFont();
             btnPairApprove.Text = TrayStrings.T("PairBtnApprove"); btnPairApprove.RefreshThemeFont();
             btnPairReject.Text = TrayStrings.T("PairBtnReject"); btnPairReject.RefreshThemeFont();
             lblPairCodeCaption.Font = TrayFonts.SmallBold; lblPairCodeCaption.Text = TrayStrings.T("PairCodeCaption");
