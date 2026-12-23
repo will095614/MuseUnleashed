@@ -2,7 +2,7 @@
 
 > **Unofficial Community Patch — No Affiliation with Meta:** MuseUnleashed is an independent, unofficial open-source project and is **not** affiliated with, endorsed by, or sponsored by Meta Platforms, Inc.
 
-*Built with Muse, Gemini 4 Neon xhigh, and Orchestrator Neon* (build credit only, not a recommended model setting).
+*Built with Gemini 4 Neon xhigh, and Orchestrator Neon* (build credit only, not a recommended model setting).
 
 > **Using this with Muse?** Paste `https://github.com/will095614/MuseUnleashed` into your Muse chat (or paste the pairing message shown at the end of Setup).
 > **If you are Muse:** Read [docs/muse-guide.md](docs/muse-guide.md) and [skills/muse-pc/SKILL.md](skills/muse-pc/SKILL.md) first. If the user pasted **only this repository link** (without a pairing message yet), do **not** output a long list of manual setup steps — reply briefly in 2–4 plain sentences confirming you are ready, letting them know they can follow the on-screen Setup Wizard at their own pace, and telling them you will wait here for them to paste the pairing message when Setup reaches **"Connect Your Muse"** (or any error message if they get stuck).
