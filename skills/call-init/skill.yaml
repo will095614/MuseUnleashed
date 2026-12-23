@@ -1,0 +1,5 @@
+name: "call-init"
+title: "Call Init (Optional Google Pack)"
+description: "Optional Google Pack skill. Use when: the user opted into the optional Google Pack in install-state.json, added/switched accounts, or a selected channel stalls on login/consent. Do not use if Google Pack is disabled. Runs the two-stage initializer (google-pack/call_init_pc.py on PC + google-pack/call_init_runner.py on cloud), probes only selected channels, records live model inventory and observed/declared billing mode to cloud models.md (schema v2), clears cloud-browser login/consent walls with user 2FA, and runs non-Flash minimal foreground tests."
+category: "Work and knowledge"
+include_in_prompt: true

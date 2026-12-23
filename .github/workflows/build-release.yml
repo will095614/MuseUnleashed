@@ -1,0 +1,91 @@
+name: Build Rolling Release (latest)
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run offline repository and documentation checks
+        run: python scripts/check-docs.py
+
+      - name: Run isolated unit and negative test suite
+        shell: powershell
+        run: python -W default -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Build and self-test MuseUnleashed-Setup.exe with built-in csc.exe
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sha = (git rev-parse --short=12 HEAD).Trim()
+          .\scripts\build-installer.ps1 -OutDir .\dist -CommitSha $sha
+          $verFile = Join-Path $env:TEMP 'setup-version.txt'
+          $p1 = Start-Process -FilePath (Resolve-Path .\dist\MuseUnleashed-Setup.exe).Path -ArgumentList @('--version', '--out-file', $verFile) -Wait -PassThru -WindowStyle Hidden
+          if ($p1.ExitCode -ne 0) { throw "--version failed with exit $($p1.ExitCode)" }
+          Get-Content -LiteralPath $verFile
+          $payFile = Join-Path $env:TEMP 'setup-payload.txt'
+          $p2 = Start-Process -FilePath (Resolve-Path .\dist\MuseUnleashed-Setup.exe).Path -ArgumentList @('--self-test-payload', '--out-file', $payFile) -Wait -PassThru -WindowStyle Hidden
+          Get-Content -LiteralPath $payFile
+          if ($p2.ExitCode -ne 0) { throw "--self-test-payload failed with exit $($p2.ExitCode)" }
+
+      - name: Publish single rolling release (tag latest, no version numbers)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sha = (git rev-parse --short=12 HEAD).Trim()
+          $fullSha = (git rev-parse HEAD).Trim()
+          $notesLines = @(
+            'Rolling release for MuseUnleashed tracking `master` (no version numbers).',
+            '',
+            ('- **Built from commit:** `' + $sha + '` (`' + $fullSha + '`)'),
+            '- **Verification:** Verify `MuseUnleashed-Setup.exe` against `SHA256SUMS.txt` and `build-info.json` before running.',
+            '- **Unofficial notice:** MuseUnleashed is an unofficial community patch and is not affiliated with Meta Platforms, Inc.',
+            '- **SmartScreen note:** This executable is compiled from source in GitHub Actions and is unsigned. You may also build locally with `scripts/build-installer.ps1` or use `scripts/install-fallback.bat`. Never disable Defender or SmartScreen.'
+          )
+          $notes = ($notesLines -join "`n") + "`n"
+          $notesFile = Join-Path $env:TEMP 'release-notes.md'
+          [System.IO.File]::WriteAllText($notesFile, $notes, (New-Object System.Text.UTF8Encoding($false)))
+
+          # Move rolling 'latest' git tag to current HEAD so release source archives always match.
+          git tag -f latest HEAD
+          if ($LASTEXITCODE -ne 0) { throw "git tag -f latest failed" }
+          git push -f origin refs/tags/latest
+          if ($LASTEXITCODE -ne 0) { throw "git push -f origin latest failed" }
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          try {
+              & gh release view latest *> $null
+              $releaseExists = ($LASTEXITCODE -eq 0)
+          } finally {
+              $ErrorActionPreference = $prevEap
+          }
+          if ($releaseExists) {
+              gh release edit latest --title "MuseUnleashed Latest ($sha)" --notes-file $notesFile
+              if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
+              gh release upload latest .\dist\MuseUnleashed-Setup.exe .\dist\SHA256SUMS.txt .\dist\build-info.json --clobber
+              if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+          } else {
+              gh release create latest .\dist\MuseUnleashed-Setup.exe .\dist\SHA256SUMS.txt .\dist\build-info.json --title "MuseUnleashed Latest ($sha)" --notes-file $notesFile
+              if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }

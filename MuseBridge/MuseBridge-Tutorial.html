@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MuseUnleashed Visual Guide</title>
+<style>
+  body { font-family: "Segoe UI", "Microsoft JhengHei UI", sans-serif; background: #f4f8ff; color: #0f172a; margin: 0; padding: 28px 18px 64px; line-height: 1.7; }
+  .wrap { max-width: 880px; margin: 0 auto; }
+  .card { background: #ffffff; border: 1px solid #dce7f8; border-radius: 14px; padding: 22px 26px; margin: 16px 0; box-shadow: 0 2px 8px rgba(15, 45, 110, 0.05); }
+  h1 { font-size: 26px; color: #0f172a; margin: 0 0 8px; }
+  h2 { font-size: 20px; color: #0052bf; margin: 0 0 12px; border-bottom: 1px solid #e2ecfa; padding-bottom: 8px; }
+  h3 { font-size: 16px; color: #0f172a; margin: 18px 0 6px; }
+  p { margin: 8px 0; color: #334155; }
+  ul, ol { margin: 8px 0; padding-left: 22px; color: #334155; }
+  li { margin: 5px 0; }
+  code { background: #eff6ff; color: #1e3a8a; padding: 2px 6px; border-radius: 5px; font-family: Consolas, monospace; font-size: 0.91em; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 14px 16px; border-radius: 10px; overflow-x: auto; font-size: 13.5px; line-height: 1.58; }
+  pre code { background: none; padding: 0; color: inherit; }
+  .banner { border-radius: 12px; padding: 14px 18px; margin: 14px 0; border: 1px solid; }
+  .banner-info { background: #ebf3ff; border-color: #bfd9fe; border-left: 4px solid #0064e0; }
+  .banner-warn { background: #fffbeb; border-color: #fde68a; border-left: 4px solid #d97706; }
+  .banner-danger { background: #fff6f6; border-color: #fecaca; border-left: 4px solid #dc2626; }
+  .toc { background: #f8fafe; border: 1px solid #dce7f8; border-radius: 12px; padding: 14px 20px; margin: 16px 0; }
+  .toc ul { margin: 6px 0 0; padding-left: 20px; }
+  .toc a { color: #0064e0; text-decoration: none; font-weight: 600; }
+  .toc a:hover { text-decoration: underline; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; border-radius: 8px; overflow: hidden; }
+  th, td { border: 1px solid #dce7f8; padding: 9px 12px; text-align: left; font-size: 14px; color: #334155; }
+  th { background: #f4f8ff; color: #0f172a; font-weight: 600; }
+  .dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; vertical-align: middle; margin-right: 6px; border: 1.5px solid #ffffff; box-shadow: 0 0 0 1px #cbd5e1; }
+  .dot-green { background: #22c55e; } .dot-gold { background: #f59e0b; }
+  .dot-red { background: #ef4444; } .dot-gray { background: #64748b; }
+  .footer { margin-top: 34px; text-align: center; color: #64748b; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="card">
+    <h1 id="top">MuseUnleashed Visual Guide</h1>
+    <p>A plain-language offline guide for connecting your Windows 10/11 PC to Muse and using the MuseUnleashed Companion App. Works 100% offline with zero external scripts or tracking.</p>
+    <div class="banner banner-info">
+      <b>Unofficial Community Patch — No Affiliation with Meta Platforms, Inc.</b><br>
+      MuseUnleashed (internal component name: <code>MuseBridge</code>) is an independent open-source add-on. It works alongside the official Meta Muse Windows app without replacing or requiring it, and it does <b>not</b> weaken, override, or disable Muse's own safety checks.
+    </div>
+    <div class="toc">
+      <b>Contents</b>
+      <ul>
+        <li><a href="#before-you-start">1. Before You Start &amp; Choosing Your Access Mode</a></li>
+        <li><a href="#three-step-setup">2. Three-Step Setup &amp; Connecting Muse</a></li>
+        <li><a href="#companion-app">3. Using the MuseUnleashed Companion App (5 Tabs &amp; Tray Icon)</a></li>
+        <li><a href="#maintenance">4. Updating, Re-pairing, Switching Modes, and Resetting Password</a></li>
+        <li><a href="#faq">5. Common Questions &amp; Emergency Disconnect</a></li>
+        <li><a href="#uninstall">6. Clean Uninstall</a></li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 id="before-you-start">1. Before You Start &amp; Choosing Your Access Mode</h2>
+    <ul>
+      <li><b>Windows 10/11 (64-bit) PC:</b> Run <code>MuseUnleashed-Setup.exe</code> directly on your Windows PC. Once Setup finishes, you can pair from Muse on desktop, web, or mobile.</li>
+      <li><b>Official Meta Muse Desktop App is Optional:</b> You do <b>not</b> need the official Microsoft Store Muse app installed — web and mobile Muse work cleanly without using extra <code>C:</code> drive space.</li>
+      <li><b>What else you need:</b> Administrator approval once during setup, a free Tailscale account (Google, GitHub, Microsoft, or email sign-in), and about 900 MB of disk space. Zero telemetry is collected.</li>
+    </ul>
+
+    <table>
+      <tr><th>Setting</th><th>Standard / Sandbox Mode (Recommended)</th><th>Full Mode (Administrator)</th></tr>
+      <tr><td>Default folder</td><td><code>%USERPROFILE%\MuseUnleashed</code></td><td><code>C:\MuseUnleashed</code></td></tr>
+      <tr><td>Windows permissions</td><td>Standard non-admin (Limited)</td><td>Administrator (Highest)</td></tr>
+      <tr><td>Remote file browser scope</td><td>Locked to your chosen workspace folder (blocks symlink escape)</td><td>Full <code>C:\</code> access (narrowable)</td></tr>
+      <tr><td>Important note</td><td>Not a full OS jail — scripts still run under your signed-in Windows account</td><td>Full administrator power — use only on your own personal PC</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2 id="three-step-setup">2. Three-Step Setup &amp; Connecting Muse</h2>
+    <ol>
+      <li><b>Share the link with Muse &amp; download Setup:</b> Paste <code>https://github.com/will095614/MuseUnleashed</code> into your Muse chat so Muse is ready, and download <code>MuseUnleashed-Setup.exe</code> from <code>https://github.com/will095614/MuseUnleashed/releases/tag/latest</code>.</li>
+      <li><b>Run the Setup Wizard on your PC:</b> Switch between English and Traditional Chinese in the top bar anytime. Pick Standard Mode or Full Mode, confirm your folder, and let Setup install/verify Python, Tailscale, your private random password, firewall protection, and the Companion App automatically.</li>
+      <li><b>Connect Your Muse:</b> Click <b>Copy Pairing Message</b> (it never contains your password) and paste it into Muse chat. Confirm the <b>6-character verification code</b> matches on both screens, then click <b>Approve &amp; Connect Once</b>. Muse will test the connection and help turn off Tailscale's 180-day key expiry.</li>
+    </ol>
+    <p><b>Fallback pairing:</b> If your network blocks direct pairing, click <b>Open Password File Folder</b> and attach <code>jupyter-password.txt</code> directly as a file in Muse chat — never paste the password as text.</p>
+    <p><b>Optional add-ons:</b> After pairing succeeds, Muse asks once whether you want optional extra channels. Saying <b>No</b> finishes cleanly and keeps only the core bridge.</p>
+  </div>
+
+  <div class="card">
+    <h2 id="companion-app">3. Using the MuseUnleashed Companion App</h2>
+    <p>After setup, look for the MuseUnleashed icon in your bottom-right taskbar (click the <code>^</code> arrow if hidden). It stays quietly in the tray when Windows starts — click or double-click the icon (or launch <b>Start MuseUnleashed</b> from the Start Menu) to open the Companion App.</p>
+
+    <div class="banner banner-warn">
+      <b>Closing vs. Stopping:</b> Clicking the window's <b>X</b> button or pressing <b>Esc</b> only hides the window back to the system tray — your PC bridge stays online. Only clicking <b>Stop &amp; Exit</b> (in Guide &amp; About, or right-click Tray &rarr; Exit) and confirming stops Jupyter and disconnects Tailscale.
+    </div>
+
+    <table>
+      <tr><th>Tray Status Dot</th><th>Meaning</th><th>What to Do</th></tr>
+      <tr><td><span class="dot dot-green"></span>Green</td><td>Connected and ready</td><td>Everything is healthy</td></tr>
+      <tr><td><span class="dot dot-gold"></span>Yellow</td><td>Starting up, or Tailscale is offline</td><td>Wait a moment or check Tailscale sign-in</td></tr>
+      <tr><td><span class="dot dot-red"></span>Red</td><td>Needs attention (port busy, crash limit, or config issue)</td><td>Open <b>Check &amp; Repair</b> tab</td></tr>
+      <tr><td><span class="dot dot-gray"></span>Gray</td><td>Manually stopped</td><td>Open Start Menu &rarr; <b>Start MuseUnleashed</b>, or reboot</td></tr>
+    </table>
+
+    <h3>The 5 Companion App Tabs</h3>
+    <ul>
+      <li><b>1. Overview:</b> Live bridge status, Tailscale IP with 1-click Copy, access mode &amp; privilege info, and quick buttons (Restart Jupyter, Restart Tailscale, Tailscale Admin Console, Copy Repo URL).</li>
+      <li><b>2. Check &amp; Repair:</b> 6-segment visual health check, expandable diagnostic output, one-click Repair Broken Stages, safe idle-kernel cleanup (keeps newest 5 idle kernels and never touches active tasks), and secret-free Copy Diagnostic Report.</li>
+      <li><b>3. Connect / Pair with Muse:</b> Built-in one-time pairing using your existing password (no password reset needed), fallback password folder shortcut, and 1-click copy for the 3-line persistent Muse instructions.</li>
+      <li><b>4. Logs:</b> Searchable, secret-redacted viewer for all 6 log files (<code>tray.log</code>, <code>jupyter.log</code>, <code>watchdog.log</code>, <code>headless.log</code>, <code>fix.log</code>, <code>install.log</code>).</li>
+      <li><b>5. Guide &amp; About:</b> Plain-language quick tips, open this Visual Guide, open workspace/install folders, unofficial &amp; MIT license info, and the <b>Stop &amp; Exit</b> button.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2 id="maintenance">4. Updating, Re-pairing, Switching Modes &amp; Resetting Password</h2>
+    <ul>
+      <li><b>Connect / Re-pair with Muse:</b> Open the Companion App's <b>Connect / Pair with Muse</b> tab (or re-run Setup &rarr; <b>Connect / Re-pair with Muse</b>) to pair a new Muse workspace without resetting your password.</li>
+      <li><b>Update or Repair:</b> Re-run the latest <code>MuseUnleashed-Setup.exe</code> and choose <b>Update</b> or <b>Repair</b>. Your folder, access mode, and password are kept intact.</li>
+      <li><b>Switch Access Mode:</b> Re-run Setup &rarr; <b>Switch Access Mode</b> to change between Standard Mode and Full Mode while keeping your files and password.</li>
+      <li><b>Reset Connection Password:</b> Re-run Setup &rarr; <b>Reset Connection Password</b> to generate a brand-new 36-character password and immediately invalidate all older cloud sessions.</li>
+      <li><b>Upgrading from legacy <code>MuseForWindows</code>:</b> Running <code>MuseUnleashed-Setup.exe</code> detects your previous folder, backs it up externally, and upgrades in place without moving your files or changing your password.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2 id="faq">5. Common Questions &amp; Emergency Disconnect</h2>
+    <h3>Muse stopped connecting after working for months?</h3>
+    <p>Check Tailscale's 180-day key expiry at <code>https://login.tailscale.com/admin/machines</code> — both your Windows PC and Muse cloud VM should have key expiry disabled.</p>
+
+    <h3>PC checks are all green, but Muse still cannot connect?</h3>
+    <p>Ask Muse to check its own saved cloud connection settings first, or use the Companion App's <b>Connect / Pair with Muse</b> tab to re-pair cleanly.</p>
+
+    <h3>Emergency Disconnect (Lost PC or Suspected Leak)</h3>
+    <ol>
+      <li>Open <code>https://login.tailscale.com/admin/machines</code> from any trusted device and immediately <b>remove/revoke</b> this PC.</li>
+      <li>If you still have PC access: click <b>Stop &amp; Exit</b> in the Companion App, then run <code>MuseUnleashed-Setup.exe</code> &rarr; <b>Reset Connection Password</b> or <b>Uninstall</b>.</li>
+      <li>Delete <code>jupyter-password.txt</code> and <code>config.json</code> from your Muse cloud workspace.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2 id="uninstall">6. Clean Uninstall</h2>
+    <p>Re-run <code>MuseUnleashed-Setup.exe</code> &rarr; <b>Uninstall</b> (or run <code>scripts\install-fallback.bat -Uninstall</code> as Administrator). It removes automatic startup tasks, stops the Companion App and Jupyter, deletes <code>MuseBridge-*</code> firewall rules, removes the Start Menu shortcut, and lets you choose whether to delete local program files (workspace files and external backups are kept by default).</p>
+    <div class="banner banner-danger">
+      <b>Not automatically removed on Uninstall:</b> Cloud workspace copies inside Muse, your PC entry in the Tailscale Admin Console, system Python, the Tailscale app itself, and the official Meta Muse Windows app (completely untouched).
+    </div>
+  </div>
+
+  <div class="footer">MuseUnleashed (internal component: MuseBridge) — Offline Visual Guide | Unofficial community patch, not affiliated with Meta Platforms, Inc. | MIT License</div>
+</div>
+</body>
+</html>

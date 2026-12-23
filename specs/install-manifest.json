@@ -1,0 +1,215 @@
+{
+  "manifest_schema_version": 1,
+  "project": {
+    "name": "MuseUnleashed",
+    "internal_component_name": "MuseBridge",
+    "legacy_name": "MuseForWindows",
+    "legacy_task_prefix": "Seed-",
+    "legacy_tray_process": "SeedJupyterTray",
+    "repo_url": "https://github.com/will095614/MuseUnleashed",
+    "release_tag": "latest",
+    "license": "MIT",
+    "unofficial_notice": "MuseUnleashed is an unofficial community patch and is not affiliated with, endorsed by, or sponsored by Meta Platforms, Inc."
+  },
+  "schemas": {
+    "tray_settings": 2,
+    "jupyter_config": 2,
+    "install_state": 1,
+    "install_report": 1,
+    "models_md": 2,
+    "driver_protocol": 2
+  },
+  "support": {
+    "os": "Windows 10 / Windows 11",
+    "supported_architectures": ["x64"],
+    "blocked_architectures": ["Arm64", "x86"],
+    "official_muse_appx_name": "Facebook.Muse",
+    "official_muse_check_mode": "informational",
+    "python_min_version": "3.11",
+    "estimated_download_mb": 350,
+    "estimated_disk_mb": 900,
+    "min_free_disk_mb": 1500
+  },
+  "defaults": {
+    "full_install_root": "C:\\MuseUnleashed",
+    "sandbox_install_root": "%USERPROFILE%\\MuseUnleashed",
+    "tray_subdir": "MuseBridge\\Tray",
+    "jupyter_config_subdir": "MuseBridge\\JupyterConfig",
+    "venv_subdir": "jupyter-env",
+    "workspace_subdir": "workspace",
+    "port": 8888,
+    "handoff_port": 8887,
+    "kernel_warn_above": 10,
+    "kernel_cleanup_keep": 5,
+    "password_min_length": 32,
+    "start_menu_shortcut": "MuseUnleashed\\Start MuseUnleashed.lnk"
+  },
+  "downloads": {
+    "python": {
+      "url": "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe",
+      "publisher_cn": "Python Software Foundation",
+      "silent_args": "/quiet InstallAllUsers=1 PrependPath=1 Include_test=0 Include_doc=0"
+    },
+    "tailscale": {
+      "url": "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi",
+      "publisher_cn": "Tailscale Inc.",
+      "silent_args": "/qn /norestart"
+    }
+  },
+  "scheduled_tasks": [
+    {
+      "name": "MuseBridge-Login",
+      "trigger": "AtLogOn",
+      "delay": "PT30S",
+      "arguments": "",
+      "logon_type": "Interactive",
+      "run_level_full": "Highest",
+      "run_level_sandbox": "Limited",
+      "disallow_start_if_on_batteries": false,
+      "stop_if_going_on_batteries": false,
+      "execution_time_limit": "PT0S",
+      "optional_flag": null
+    },
+    {
+      "name": "MuseBridge-Boot",
+      "trigger": "AtStartup",
+      "delay": null,
+      "arguments": "--headless",
+      "logon_type": "S4U",
+      "run_level_full": "Highest",
+      "run_level_sandbox": "Limited",
+      "disallow_start_if_on_batteries": false,
+      "stop_if_going_on_batteries": false,
+      "execution_time_limit": "PT0S",
+      "optional_flag": "HasBootTask"
+    },
+    {
+      "name": "MuseBridge-Watchdog",
+      "trigger": "EveryMinute",
+      "delay": null,
+      "arguments": "--watchdog",
+      "logon_type": "S4U",
+      "run_level_full": "Highest",
+      "run_level_sandbox": "Limited",
+      "disallow_start_if_on_batteries": false,
+      "stop_if_going_on_batteries": false,
+      "execution_time_limit": "PT0S",
+      "optional_flag": null
+    }
+  ],
+  "firewall_rules": [
+    {
+      "name": "MuseBridge-Allow-Tailnet",
+      "direction": "Inbound",
+      "protocol": "TCP",
+      "remote_address": ["100.64.0.0/10", "127.0.0.1"],
+      "action": "Allow",
+      "profile": "Any"
+    },
+    {
+      "name": "MuseBridge-Block-LAN",
+      "direction": "Inbound",
+      "protocol": "TCP",
+      "remote_address": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+      "action": "Block",
+      "profile": "Any"
+    },
+    {
+      "name": "MuseBridge-Block-Public",
+      "direction": "Inbound",
+      "protocol": "TCP",
+      "remote_address": ["Any"],
+      "action": "Block",
+      "profile": "Public"
+    }
+  ],
+  "temporary_handoff_firewall_rule": "MuseBridge-Handoff-Temp",
+  "steps": [
+    {
+      "id": "preflight",
+      "number": 0,
+      "title": "Preflight checks and informed consent",
+      "verify": "OS/x64, admin token, interactive user profile, port 8888, disk space, path safety, legacy detection, official Muse app info",
+      "full_behavior": "Default root C:\\MuseUnleashed; ACL restricted to SYSTEM and Administrators",
+      "sandbox_behavior": "Default root %USERPROFILE%\\MuseUnleashed; SandboxDir validated outside password/settings"
+    },
+    {
+      "id": "python",
+      "number": 1,
+      "title": "Python 3.11+ native runtime",
+      "verify": "Native non-Anaconda Python 3.11+ answers --version and supports venv; official download Authenticode-verified before execution",
+      "full_behavior": "Same",
+      "sandbox_behavior": "Same"
+    },
+    {
+      "id": "tailscale",
+      "number": 2,
+      "title": "Tailscale client and Tailnet IP",
+      "verify": "Tailscale service Automatic and running, --unattended=true set, BackendState=Running, Self.Online=true, IPv4 in 100.64.0.0/10",
+      "full_behavior": "Same",
+      "sandbox_behavior": "Same"
+    },
+    {
+      "id": "venv_jupyter",
+      "number": 3,
+      "title": "Isolated Python venv, JupyterLab, and isolated JupyterConfig",
+      "verify": "jupyter-env python/jupyter respond, python3 kernelspec inside jupyter-env, isolated MuseBridge\\JupyterConfig generated with terminals disabled and token disabled",
+      "full_behavior": "RootDir defaults to C:\\ (narrowable)",
+      "sandbox_behavior": "RootDir locked to SandboxDir with SandboxContentsManager blocking symlink/junction escape"
+    },
+    {
+      "id": "password",
+      "number": 4,
+      "title": "Locked random Jupyter password (32+ chars)",
+      "verify": "Isolated jupyter_server_config.json hashed_password matches restricted-ACL jupyter-password.txt; password file outside SandboxDir",
+      "full_behavior": "Generated once on new install; preserved on update unless Rotate Password selected",
+      "sandbox_behavior": "Same; verified not inside SandboxDir"
+    },
+    {
+      "id": "tray_and_acl",
+      "number": 5,
+      "title": "Tray deployment, settings v2, Start Menu shortcut, and strict ACLs",
+      "verify": "MuseBridgeTray.exe compiled locally via csc.exe (or verified embedded fallback), MuseBridgeTray.settings.json schema v2 valid, install-folder ACLs verified",
+      "full_behavior": "Write ACL restricted to SYSTEM and Administrators (+ inherited TrustedInstaller)",
+      "sandbox_behavior": "Write ACL restricted to installing user, SYSTEM, and Administrators (+ inherited TrustedInstaller)"
+    },
+    {
+      "id": "firewall",
+      "number": 6,
+      "title": "Three inbound Windows Firewall rules (created before Jupyter listens)",
+      "verify": "MuseBridge-Allow-Tailnet, MuseBridge-Block-LAN, and MuseBridge-Block-Public exist and are enabled on configured port",
+      "full_behavior": "Same",
+      "sandbox_behavior": "Same"
+    },
+    {
+      "id": "scheduled_tasks",
+      "number": 7,
+      "title": "Scheduled tasks (Login, Boot, Watchdog)",
+      "verify": "Each required task exists with DisallowStartIfOnBatteries=False, StopIfGoingOnBatteries=False, ExecutionTimeLimit=PT0S, S4U for Boot/Watchdog, matching RunLevel",
+      "full_behavior": "RunLevel=Highest under resolved interactive user",
+      "sandbox_behavior": "RunLevel=Limited under resolved interactive user"
+    },
+    {
+      "id": "verify_bridge",
+      "number": 8,
+      "title": "Start bridge and run check-all + Hidden-window audit",
+      "verify": "Tray running at expected privilege level, Jupyter bound strictly to Tailscale IPv4 (no 0.0.0.0 or IPv6), kernel exec/delete succeeds, check-all.py --json PASS",
+      "full_behavior": "Tray and Jupyter run elevated (Highest)",
+      "sandbox_behavior": "Tray and Jupyter run non-elevated (Limited); elevated process fails closed"
+    },
+    {
+      "id": "cloud_handoff",
+      "number": 9,
+      "title": "Core Cloud Handoff and Tailscale key expiry",
+      "verify": "One-time PC-approved Tailnet pairing (or restricted ACL file fallback) delivers config and password to Muse cloud VM, cloud driver login passes, Tailscale key expiry disabled on both devices",
+      "full_behavior": "PC PASS and Cloud Handoff tracked separately; Muse asks once in chat about optional Google Pack afterward",
+      "sandbox_behavior": "Same"
+    }
+  ],
+  "skills": {
+    "core": ["muse-pc", "update-all"],
+    "google_pack": ["call-init", "call-agy", "call-gemini-web", "call-ai-studio"],
+    "retired": ["fix-bridge"]
+  },
+  "google_pack_channels": ["agy", "gemini-web", "ai-studio"]
+}

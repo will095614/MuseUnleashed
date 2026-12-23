@@ -1,0 +1,5 @@
+name: "muse-pc"
+title: "Muse PC (Local Bridge Operations)"
+description: "Use when: completing Core Cloud Handoff for MuseUnleashed, operating directly on the user's Windows PC over the local Jupyter bridge, running headless commands/scripts, editing PC files safely, launching detached WMI long tasks, diagnosing bridge health, or managing optional pack state in install-state.json. Do not use for: external cloud AI dispatching."
+category: "Work and knowledge"
+include_in_prompt: true

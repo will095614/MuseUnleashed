@@ -1,0 +1,85 @@
+# Never commit secrets or local artifacts
+.env
+*.env
+.env.*
+!.env.example
+
+# Password files (Jupyter password, text-file handoff passwords)
+*password*
+*Password*
+*PASSWORD*
+*passwd*
+
+# Status flag files
+*.flag
+
+# Log files
+*.log
+*.log.*
+logs/
+
+# Tokens and keys
+*token*
+*Token*
+*TOKEN*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# API key files
+*api_key*
+*apikey*
+
+# Local config, state, and install reports (contain IPs, usernames, paths, or local state)
+config.local.*
+*.local.json
+settings.local.*
+jupyter/config.json
+MuseBridgeTray.settings.json
+MuseBridge/JupyterConfig/jupyter_server_config.json
+MuseBridge/JupyterConfig/jupyter_server_config.py
+MuseBridge/JupyterConfig/*.bak
+MuseBridge/build-commit.txt
+install-state.json
+install-report.json
+install-journal.json
+models.md
+RunLocalMuse.bat
+
+# Runtime state files
+watchdog_pause_until.txt
+watchdog_hb_state.txt
+watchdog_hb_state-*.txt
+heartbeat.txt
+heartbeat-*.txt
+failure_budget.json
+wmi-task-status.json
+EXIT.txt
+EXIT-*.txt
+*.status.json
+*.tmp
+*.bak
+__pycache__/
+*.pyc
+
+# Local runtime, virtual environment, and sandbox workspace inside MuseUnleashed
+MuseBridge/Tray/
+jupyter-env/
+workspace/
+
+# Local dispatch prompts, helper runners, and review reports
+_prompt*.md
+_review_prompt*.md
+_run_*.ps1
+REVIEW*.md
+
+# Build and release artifacts (never commit built executables)
+*.exe
+*.msi
+bin/
+obj/
+build/
+dist/
+SHA256SUMS.txt
+build-info.json

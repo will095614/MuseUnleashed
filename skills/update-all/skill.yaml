@@ -1,0 +1,5 @@
+name: "update-all"
+title: "Update All"
+description: "Use when: updating an existing MuseUnleashed install (or migrating from MuseForWindows) to a pinned target commit of the repo, or checking whether PC and cloud copies match. Do not use for: first-time installation (use MuseUnleashed-Setup.exe) or local bridge troubleshooting (use Tray Fix bridge). Pins target commit, explains trust model and plain-language change summary first, coordinates PC update via MuseUnleashed-Setup.exe (Update) and cloud update (driver/kernel/docs/skills/cleanup of retired skills), preserves all user state (settings/config/password/install-state/models.md), and verifies with check-all and check-docs."
+category: "Work and knowledge"
+include_in_prompt: true

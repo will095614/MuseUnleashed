@@ -1,0 +1,5 @@
+name: "call-gemini-web"
+title: "Call Gemini Web (Optional Google Pack)"
+description: "Optional Google Pack skill. Use when: Google Pack and gemini-web are enabled in install-state.json and the user wants to dispatch Q&A, non-local tasks, or vision/image understanding to web Gemini. Reads install-state.json and cloud models.md, asks mode/model and per-mode thinking level from models.md (Auto has no thinking choice), stages PC images via local Jupyter with SHA-256 verification, verifies live selectors every time in cloud browser, monitors long tasks on a 5-min loop, and never switches channels or accepts paywalls silently."
+category: "Work and knowledge"
+include_in_prompt: true

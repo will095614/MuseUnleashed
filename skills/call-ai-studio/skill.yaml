@@ -1,0 +1,5 @@
+name: "call-ai-studio"
+title: "Call AI Studio (Optional Google Pack)"
+description: "Optional Google Pack skill. Use when: Google Pack and ai-studio are enabled in install-state.json and the user wants pure text conversation (no app building, no local files) in AI Studio Playground. Reads install-state.json and cloud models.md, verifies billing mode matches models.md (never newly linking a paid key or spending without consent), asks mainstream chat model and per-model thinking level from models.md, conditionally checks System instructions (Step 5), monitors long runs on a 5-min loop, and returns the complete reply."
+category: "Work and knowledge"
+include_in_prompt: true

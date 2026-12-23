@@ -1,0 +1,5 @@
+name: "call-agy"
+title: "Call Agy (Optional Google Pack)"
+description: "Optional Google Pack skill. Use when: Google Pack and agy are enabled in install-state.json and the user explicitly chooses to dispatch a coding task to agy (Muse never judges task difficulty and has no compute-escalation rule). Reads install-state.json and cloud models.md, runs agy login --status headless, reports active account, asks account + model/tier from models.md (never adding --effort), waits for full task list confirmation, dispatches single-line -p via hidden WMI wrapper, monitors on a 5-min loop, and verifies BOM-safe EXIT files."
+category: "Work and knowledge"
+include_in_prompt: true
