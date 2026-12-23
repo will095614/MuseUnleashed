@@ -18,6 +18,25 @@ using Microsoft.Win32;
 
 namespace MuseUnleashedSetup
 {
+    class ExistingHealthSegment
+    {
+        public string Name = "";
+        public string State = "";
+    }
+
+    class ExistingHealthReport
+    {
+        public string Status = "checking"; // checking | healthy_current | healthy_update | legacy_upgrade | stopped | issues | check_failed
+        public string RecommendedAction = "Update"; // Update | ConnectMuse
+        public string InstalledCommit = "";
+        public string TargetCommit = "";
+        public bool VersionMatches = false;
+        public bool UserStopped = false;
+        public bool IsLegacy = false;
+        public List<string> FailedSegments = new List<string>();
+        public List<ExistingHealthSegment> Segments = new List<ExistingHealthSegment>();
+    }
+
     class SetupCheckpoint
     {
         public int SchemaVersion = 1;
@@ -1066,6 +1085,174 @@ namespace MuseUnleashedSetup
             string c = Path.GetFullPath(childPath).TrimEnd('\\');
             return c.Equals(p, StringComparison.OrdinalIgnoreCase) ||
                    c.StartsWith(p + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static ExistingHealthReport EvaluateExistingHealth(
+            bool isLegacy,
+            bool userStopped,
+            string installedCommit,
+            string targetCommit,
+            bool checkRan,
+            int checkExitCode,
+            string checkJson)
+        {
+            ExistingHealthReport hr = new ExistingHealthReport();
+            hr.IsLegacy = isLegacy;
+            hr.UserStopped = userStopped;
+            hr.InstalledCommit = (installedCommit ?? "").Trim();
+            hr.TargetCommit = (targetCommit ?? "").Trim();
+            hr.VersionMatches = !string.IsNullOrEmpty(hr.InstalledCommit) &&
+                !string.IsNullOrEmpty(hr.TargetCommit) &&
+                string.Equals(hr.InstalledCommit, hr.TargetCommit, StringComparison.OrdinalIgnoreCase);
+
+            string overall = "";
+            bool jsonValid = false;
+            if (checkRan && !string.IsNullOrWhiteSpace(checkJson))
+            {
+                try
+                {
+                    string raw = checkJson.Trim();
+                    int braceIdx = raw.IndexOf('{');
+                    int lastBrace = raw.LastIndexOf('}');
+                    if (braceIdx >= 0 && lastBrace > braceIdx)
+                        raw = raw.Substring(braceIdx, lastBrace - braceIdx + 1);
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    Dictionary<string, object> d = ser.Deserialize<Dictionary<string, object>>(raw);
+                    if (d != null)
+                    {
+                        jsonValid = true;
+                        object oVal;
+                        if (d.TryGetValue("overall", out oVal) && oVal != null)
+                            overall = oVal.ToString().Trim().ToUpperInvariant();
+                        object fObj;
+                        if (d.TryGetValue("failed", out fObj) && fObj is System.Collections.IEnumerable && !(fObj is string))
+                        {
+                            foreach (object item in (System.Collections.IEnumerable)fObj)
+                            {
+                                if (item == null) continue;
+                                string s = item.ToString().Trim();
+                                if (!string.IsNullOrEmpty(s)) hr.FailedSegments.Add(s);
+                            }
+                        }
+                        object segsObj;
+                        if (d.TryGetValue("segments", out segsObj) && segsObj is System.Collections.IEnumerable && !(segsObj is string))
+                        {
+                            foreach (object item in (System.Collections.IEnumerable)segsObj)
+                            {
+                                Dictionary<string, object> sd = item as Dictionary<string, object>;
+                                if (sd == null) continue;
+                                object nObj, stObj;
+                                string name = (sd.TryGetValue("name", out nObj) && nObj != null) ? nObj.ToString().Trim() : "";
+                                string state = (sd.TryGetValue("state", out stObj) && stObj != null) ? stObj.ToString().Trim().ToUpperInvariant() : "";
+                                if (!string.IsNullOrEmpty(name))
+                                    hr.Segments.Add(new ExistingHealthSegment { Name = name, State = state });
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    jsonValid = false;
+                }
+            }
+
+            if (isLegacy)
+            {
+                hr.Status = "legacy_upgrade";
+                hr.RecommendedAction = "Update";
+            }
+            else if (userStopped)
+            {
+                hr.Status = "stopped";
+                hr.RecommendedAction = "Update";
+            }
+            else if (!checkRan || !jsonValid)
+            {
+                hr.Status = "check_failed";
+                hr.RecommendedAction = "Update";
+            }
+            else if (overall != "PASS" || checkExitCode != 0 || hr.FailedSegments.Count > 0)
+            {
+                hr.Status = "issues";
+                hr.RecommendedAction = "Update";
+            }
+            else if (!hr.VersionMatches)
+            {
+                hr.Status = "healthy_update";
+                hr.RecommendedAction = "Update";
+            }
+            else
+            {
+                hr.Status = "healthy_current";
+                hr.RecommendedAction = "ConnectMuse";
+            }
+            return hr;
+        }
+
+        public static ExistingHealthReport RunExistingHealthCheck(
+            string installRoot,
+            bool isLegacy,
+            bool userStopped,
+            string targetCommit)
+        {
+            string installedCommit = "";
+            if (!string.IsNullOrWhiteSpace(installRoot))
+            {
+                try
+                {
+                    string commitPath = Path.Combine(installRoot.Trim(), @"MuseBridge\build-commit.txt");
+                    if (File.Exists(commitPath))
+                        installedCommit = File.ReadAllText(commitPath, Encoding.UTF8).TrimStart('\uFEFF').Trim();
+                }
+                catch { }
+            }
+
+            if (isLegacy || userStopped)
+            {
+                return EvaluateExistingHealth(isLegacy, userStopped, installedCommit, targetCommit, false, 0, "");
+            }
+
+            if (string.IsNullOrWhiteSpace(installRoot) || !Directory.Exists(installRoot))
+            {
+                return EvaluateExistingHealth(isLegacy, userStopped, installedCommit, targetCommit, false, -1, "");
+            }
+
+            string venvPy = Path.Combine(installRoot.Trim(), @"jupyter-env\Scripts\python.exe");
+            string checkScript = Path.Combine(installRoot.Trim(), @"scripts\check-all.py");
+            if (!File.Exists(venvPy) || !File.Exists(checkScript))
+            {
+                return EvaluateExistingHealth(isLegacy, userStopped, installedCommit, targetCommit, false, -1, "");
+            }
+
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(
+                    venvPy,
+                    "\"" + checkScript + "\" --install-root \"" + installRoot.Trim().TrimEnd('\\') + "\" --json");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                using (Process p = Process.Start(psi))
+                {
+                    p.ErrorDataReceived += delegate { };
+                    p.BeginErrorReadLine();
+                    string outText = p.StandardOutput.ReadToEnd();
+                    if (!p.WaitForExit(25000))
+                    {
+                        try { p.Kill(); } catch { }
+                        return EvaluateExistingHealth(isLegacy, userStopped, installedCommit, targetCommit, false, -2, "");
+                    }
+                    p.WaitForExit();
+                    return EvaluateExistingHealth(isLegacy, userStopped, installedCommit, targetCommit, true, p.ExitCode, outText ?? "");
+                }
+            }
+            catch
+            {
+                return EvaluateExistingHealth(isLegacy, userStopped, installedCommit, targetCommit, false, -1, "");
+            }
         }
     }
 }

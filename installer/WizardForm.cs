@@ -27,6 +27,12 @@ namespace MuseUnleashedSetup
         bool syncingModeRadios = false;
         bool syncingActionRadios = false;
         bool showingFullActionsDespiteInterrupt = false;
+        bool showingAdvancedActions = false;
+        bool userPickedAction = false;
+        ExistingHealthReport existingHealth = null;
+        bool existingHealthLoading = false;
+        bool existingHealthTriggered = false;
+        int existingHealthGen = 0;
         SetupAction selectedActionRadio = SetupAction.Update;
         string modePageSelectedMode = ""; // "" means unselected on FreshInstall
         string handoffLastPeer = "";
@@ -46,7 +52,8 @@ namespace MuseUnleashedSetup
         // Shared chrome controls
         Label lblBrandKicker;
         Label lblHeader;
-        MuseButton btnLang;
+        FlowLayoutPanel langSelectorPanel;
+        MuseButton btnLangZhTw, btnLangZhCn, btnLangEn;
         MuseStepperBar stepperBar;
         Panel contentPanel;
         MuseButton btnBack;
@@ -59,7 +66,13 @@ namespace MuseUnleashedSetup
         Label lblRepoUrlCopied;
 
         // Action page controls
-        RadioButton rbResume, rbFreshOverwrite, rbUpdate, rbRepair, rbConnectMuse, rbSwitchMode, rbRotatePw, rbGooglePack, rbUninstall;
+        RoundedCardPanel healthCard;
+        Panel healthIconBox;
+        MuseIconKind healthIcon = MuseIconKind.RunningDot;
+        Label lblHealthMsg;
+        FlowLayoutPanel healthSegsRow;
+        MuseButton btnRecheckHealth, btnToggleAdvanced;
+        RadioButton rbResume, rbFreshOverwrite, rbUpdate, rbConnectMuse, rbSwitchMode, rbRotatePw, rbGooglePack, rbUninstall;
         MuseButton btnToggleRecoveryView;
         readonly List<ActionCardBinding> actionCardBindings = new List<ActionCardBinding>();
 
@@ -69,7 +82,9 @@ namespace MuseUnleashedSetup
         class ActionCardBinding
         {
             public RoundedCardPanel Card;
+            public TableLayoutPanel HeaderRow;
             public RadioButton Radio;
+            public MusePillBadge RecommendedBadge;
             public Label Desc;
             public SetupAction Action;
             public bool IsDanger;
@@ -184,6 +199,7 @@ namespace MuseUnleashedSetup
         {
             if (disposing)
             {
+                existingHealthGen++;
                 StopPulseTimer();
                 StopHandoffServer();
                 contentResizeAction = null;
@@ -348,7 +364,13 @@ namespace MuseUnleashedSetup
             btnCopyRepoUrl = null;
             lblRepoUrlCopied = null;
             actionCardBindings.Clear();
-            rbResume = rbFreshOverwrite = rbUpdate = rbRepair = rbConnectMuse = rbSwitchMode = rbRotatePw = rbGooglePack = rbUninstall = null;
+            healthCard = null;
+            healthIconBox = null;
+            lblHealthMsg = null;
+            healthSegsRow = null;
+            btnRecheckHealth = null;
+            btnToggleAdvanced = null;
+            rbResume = rbFreshOverwrite = rbUpdate = rbConnectMuse = rbSwitchMode = rbRotatePw = rbGooglePack = rbUninstall = null;
             btnToggleRecoveryView = null;
             btnFinishRepair = null;
             fullCard = sbCard = null;
@@ -501,17 +523,26 @@ namespace MuseUnleashedSetup
             titleStack.Controls.Add(lblBrandKicker, 0, 0);
             titleStack.Controls.Add(lblHeader, 0, 1);
 
-            btnLang = new MuseButton();
-            btnLang.Variant = MuseButtonVariant.GhostPill;
-            btnLang.IconKind = MuseIconKind.Globe;
-            btnLang.AutoSize = true;
-            btnLang.Anchor = AnchorStyles.Right;
-            btnLang.Margin = DipPad(12, 8, 0, 8);
-            btnLang.Click += delegate { ToggleLanguage(); };
+            langSelectorPanel = new FlowLayoutPanel();
+            langSelectorPanel.AutoSize = true;
+            langSelectorPanel.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            langSelectorPanel.BackColor = MusePalette.Surface;
+            langSelectorPanel.FlowDirection = FlowDirection.LeftToRight;
+            langSelectorPanel.WrapContents = false;
+            langSelectorPanel.Anchor = AnchorStyles.Right;
+            langSelectorPanel.Margin = DipPad(12, 8, 0, 8);
+            langSelectorPanel.Padding = Padding.Empty;
+
+            btnLangZhTw = CreateLangChoiceButton("\u7e41\u9ad4\u4e2d\u6587", "zh-TW");
+            btnLangZhCn = CreateLangChoiceButton("\u7b80\u4f53\u4e2d\u6587", "zh-CN");
+            btnLangEn = CreateLangChoiceButton("English", "en");
+            langSelectorPanel.Controls.Add(btnLangZhTw);
+            langSelectorPanel.Controls.Add(btnLangZhCn);
+            langSelectorPanel.Controls.Add(btnLangEn);
 
             titleRow.Controls.Add(glyphBox, 0, 0);
             titleRow.Controls.Add(titleStack, 1, 0);
-            titleRow.Controls.Add(btnLang, 2, 0);
+            titleRow.Controls.Add(langSelectorPanel, 2, 0);
 
             stepperBar = new MuseStepperBar();
             stepperBar.Dock = DockStyle.Fill;
@@ -633,10 +664,50 @@ namespace MuseUnleashedSetup
                 (options.Action == SetupAction.ResumeInterrupted && options.ResumeNeedsHandoff);
         }
 
+        MuseButton CreateLangChoiceButton(string label, string langCode)
+        {
+            MuseButton b = new MuseButton();
+            b.Text = label;
+            b.Variant = MuseButtonVariant.GhostPill;
+            b.AutoSize = true;
+            b.MinimumSize = new Size(Dip(68), Dip(30));
+            b.Height = Dip(30);
+            b.Margin = DipPad(4, 0, 0, 0);
+            b.Click += delegate { SelectLanguage(langCode); };
+            return b;
+        }
+
+        void UpdateLangSelectorStyles()
+        {
+            if (langSelectorPanel != null && !langSelectorPanel.IsDisposed)
+                langSelectorPanel.Visible = (currentPage == 0);
+            UpdateOneLangButton(btnLangZhTw, "zh-TW");
+            UpdateOneLangButton(btnLangZhCn, "zh-CN");
+            UpdateOneLangButton(btnLangEn, "en");
+        }
+
+        void UpdateOneLangButton(MuseButton btn, string langCode)
+        {
+            if (btn == null || btn.IsDisposed) return;
+            bool active = string.Equals(UiStrings.CurrentLang, langCode, StringComparison.OrdinalIgnoreCase);
+            btn.Variant = active ? MuseButtonVariant.Primary : MuseButtonVariant.GhostPill;
+            btn.RefreshThemeFont();
+            btn.Invalidate();
+        }
+
         void ToggleLanguage()
         {
+            string next = "en";
+            if (UiStrings.CurrentLang == "zh-TW") next = "en";
+            else if (UiStrings.CurrentLang == "en") next = "zh-TW";
+            else next = "en";
+            SelectLanguage(next);
+        }
+
+        void SelectLanguage(string langCode)
+        {
             CaptureCurrentPageInputs();
-            UiStrings.SetLanguage(UiStrings.CurrentLang == "zh-TW" ? "en" : "zh-TW");
+            UiStrings.SetLanguage(langCode);
             if (currentPage == 5)
             {
                 // Never restart InstallEngine worker on language toggle! Update text in place.
@@ -723,7 +794,6 @@ namespace MuseUnleashedSetup
                 if (rbResume != null && rbResume.Checked) selectedActionRadio = SetupAction.ResumeInterrupted;
                 else if (rbFreshOverwrite != null && rbFreshOverwrite.Checked) selectedActionRadio = SetupAction.FreshOverwrite;
                 else if (rbUpdate != null && rbUpdate.Checked) selectedActionRadio = SetupAction.Update;
-                else if (rbRepair != null && rbRepair.Checked) selectedActionRadio = SetupAction.Repair;
                 else if (rbConnectMuse != null && rbConnectMuse.Checked) selectedActionRadio = SetupAction.ConnectMuse;
                 else if (rbSwitchMode != null && rbSwitchMode.Checked) selectedActionRadio = SetupAction.SwitchMode;
                 else if (rbRotatePw != null && rbRotatePw.Checked) selectedActionRadio = SetupAction.RotatePassword;
@@ -763,8 +833,7 @@ namespace MuseUnleashedSetup
             Font = MuseFonts.Body;
             if (lblBrandKicker != null) { lblBrandKicker.Font = MuseFonts.BrandKicker; lblBrandKicker.Text = UiStrings.T("BrandName"); }
             if (lblHeader != null) lblHeader.Font = MuseFonts.PageTitle;
-            btnLang.Text = UiStrings.T("LangToggle");
-            btnLang.RefreshThemeFont();
+            UpdateLangSelectorStyles();
             btnBack.Text = UiStrings.T("BtnBack");
             btnBack.RefreshThemeFont();
             btnCancel.Text = currentPage == 7 ? UiStrings.T("BtnClose") : UiStrings.T("BtnCancel");
@@ -1326,40 +1395,52 @@ namespace MuseUnleashedSetup
             TableLayoutPanel stack = (TableLayoutPanel)CreateScrollStack();
             List<Label> wrapLabels = new List<Label>();
 
-            // Summary header card with crisp info pills
-            RoundedCardPanel introCard = new RoundedCardPanel();
-            introCard.CornerRadius = 12f;
-            introCard.FillColor = MusePalette.PrimaryLight;
-            introCard.BorderColor = MusePalette.SandboxCardBorder;
-            introCard.AccentBarColor = MusePalette.Primary;
-            introCard.AccentBarWidth = 4f;
-            introCard.DrawSoftShadow = false;
-            introCard.Padding = DipPad(20, 10, 16, 10);
-            introCard.Margin = new Padding(0, 0, 0, Dip(10));
-            introCard.AutoSize = true;
-            introCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            // Summary header + live automatic health check card
+            healthCard = new RoundedCardPanel();
+            healthCard.CornerRadius = 12f;
+            healthCard.FillColor = MusePalette.PrimaryLight;
+            healthCard.BorderColor = MusePalette.SandboxCardBorder;
+            healthCard.AccentBarColor = MusePalette.Primary;
+            healthCard.AccentBarWidth = 4f;
+            healthCard.DrawSoftShadow = false;
+            healthCard.Padding = DipPad(18, 9, 14, 9);
+            healthCard.Margin = new Padding(0, 0, 0, Dip(10));
+            healthCard.AutoSize = true;
+            healthCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
 
-            TableLayoutPanel introInner = new TableLayoutPanel();
-            introInner.Dock = DockStyle.Fill;
-            introInner.AutoSize = true;
-            introInner.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            introInner.BackColor = MusePalette.PrimaryLight;
-            introInner.ColumnCount = 1;
-            introInner.RowCount = 2;
-            introInner.Margin = Padding.Empty;
-            introInner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            introInner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            introInner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            TableLayoutPanel healthInner = new TableLayoutPanel();
+            healthInner.Dock = DockStyle.Fill;
+            healthInner.AutoSize = true;
+            healthInner.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            healthInner.BackColor = MusePalette.PrimaryLight;
+            healthInner.ColumnCount = 1;
+            healthInner.RowCount = 3;
+            healthInner.Margin = Padding.Empty;
+            healthInner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            healthInner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            healthInner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            healthInner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            TableLayoutPanel topMetaRow = new TableLayoutPanel();
+            topMetaRow.Dock = DockStyle.Fill;
+            topMetaRow.AutoSize = true;
+            topMetaRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            topMetaRow.BackColor = MusePalette.PrimaryLight;
+            topMetaRow.ColumnCount = 2;
+            topMetaRow.RowCount = 1;
+            topMetaRow.Margin = new Padding(0, 0, 0, Dip(5));
+            topMetaRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            topMetaRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
             FlowLayoutPanel metaRow = new FlowLayoutPanel();
-            metaRow.Dock = DockStyle.Top;
+            metaRow.Dock = DockStyle.Fill;
             metaRow.AutoSize = true;
             metaRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             metaRow.BackColor = MusePalette.PrimaryLight;
             metaRow.FlowDirection = FlowDirection.LeftToRight;
-            metaRow.WrapContents = false;
+            metaRow.WrapContents = true;
             metaRow.Padding = Padding.Empty;
-            metaRow.Margin = new Padding(0, 0, 0, Dip(4));
+            metaRow.Margin = Padding.Empty;
 
             MusePillBadge locPill = new MusePillBadge
             {
@@ -1367,7 +1448,7 @@ namespace MuseUnleashedSetup
                 FillColor = MusePalette.Surface,
                 BorderColor = MusePalette.SandboxCardBorder,
                 TextColor = MusePalette.InkPrimary,
-                Margin = new Padding(0, 0, 8, 4)
+                Margin = new Padding(0, 0, 8, 2)
             };
             MusePillBadge modePill = new MusePillBadge
             {
@@ -1381,7 +1462,7 @@ namespace MuseUnleashedSetup
                 TextColor = string.Equals(preflight.ExistingMode, "sandbox", StringComparison.OrdinalIgnoreCase)
                     ? MusePalette.Primary
                     : MusePalette.DangerHover,
-                Margin = new Padding(0, 0, 8, 4)
+                Margin = new Padding(0, 0, 8, 2)
             };
             metaRow.Controls.Add(locPill);
             metaRow.Controls.Add(modePill);
@@ -1393,84 +1474,172 @@ namespace MuseUnleashedSetup
                     FillColor = MusePalette.WarnBg,
                     BorderColor = MusePalette.WarnBorder,
                     TextColor = MusePalette.Warn,
-                    Margin = new Padding(0, 0, 0, 4)
+                    Margin = new Padding(0, 0, 8, 2)
                 };
                 metaRow.Controls.Add(legPill);
             }
 
-            Label intro = new Label
+            btnRecheckHealth = new MuseButton
             {
-                Text = UiStrings.T("ActionPrompt"),
-                Font = MuseFonts.Body,
+                Text = UiStrings.T("BtnRecheckHealth"),
+                Variant = MuseButtonVariant.Secondary,
+                AutoSize = true,
+                MinimumSize = new Size(Dip(78), Dip(26)),
+                Height = Dip(26),
+                Anchor = AnchorStyles.Right | AnchorStyles.Top,
+                Margin = DipPad(8, 0, 0, 0)
+            };
+            btnRecheckHealth.Click += delegate { StartExistingHealthCheckAsync(true); };
+
+            topMetaRow.Controls.Add(metaRow, 0, 0);
+            topMetaRow.Controls.Add(btnRecheckHealth, 1, 0);
+
+            TableLayoutPanel healthStatusRow = new TableLayoutPanel();
+            healthStatusRow.Dock = DockStyle.Fill;
+            healthStatusRow.AutoSize = true;
+            healthStatusRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            healthStatusRow.BackColor = MusePalette.PrimaryLight;
+            healthStatusRow.ColumnCount = 2;
+            healthStatusRow.RowCount = 1;
+            healthStatusRow.Margin = Padding.Empty;
+            healthStatusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Dip(22)));
+            healthStatusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+            healthIconBox = new Panel { Width = Dip(16), Height = Dip(16), BackColor = MusePalette.PrimaryLight, Margin = DipPad(0, 2, 6, 0) };
+            healthIconBox.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                MusePalette.DrawVectorIcon(pe.Graphics, healthIcon, new RectangleF(0f, 0f, healthIconBox.Width - 1f, healthIconBox.Height - 1f), 0);
+            };
+
+            lblHealthMsg = new Label
+            {
+                Text = UiStrings.T("HealthChecking"),
+                Font = MuseFonts.BodyMedium,
                 ForeColor = MusePalette.InkPrimary,
                 BackColor = MusePalette.PrimaryLight,
                 AutoSize = true,
                 UseMnemonic = false,
                 Margin = Padding.Empty
             };
-            wrapLabels.Add(intro);
+            wrapLabels.Add(lblHealthMsg);
+            healthStatusRow.Controls.Add(healthIconBox, 0, 0);
+            healthStatusRow.Controls.Add(lblHealthMsg, 1, 0);
 
-            introInner.Controls.Add(metaRow, 0, 0);
-            introInner.Controls.Add(intro, 0, 1);
-            introCard.Controls.Add(introInner);
-            AddStackItem(stack, introCard);
+            healthSegsRow = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = MusePalette.PrimaryLight,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = DipPad(22, 5, 0, 0),
+                Padding = Padding.Empty,
+                Visible = false
+            };
 
-            // Balanced 2x4 grid of interactive action cards (fits fixed 920x796 with zero vertical scroll)
+            healthInner.Controls.Add(topMetaRow, 0, 0);
+            healthInner.Controls.Add(healthStatusRow, 0, 1);
+            healthInner.Controls.Add(healthSegsRow, 0, 2);
+            healthCard.Controls.Add(healthInner);
+            AddStackItem(stack, healthCard);
+
+            // Action cards: 4 full-width horizontal rows (main) OR 3 full-width horizontal rows (advanced)
             actionCardBindings.Clear();
-            List<Label> gridDescLabels = new List<Label>();
-            TableLayoutPanel actionGrid = new TableLayoutPanel
+            Padding rowPad = DipPad(16, 9, 14, 9);
+            Padding rowMargin = new Padding(0, 0, 0, Dip(7));
+
+            if (!showingAdvancedActions)
+            {
+                if (selectedActionRadio != SetupAction.Update &&
+                    selectedActionRadio != SetupAction.ConnectMuse &&
+                    selectedActionRadio != SetupAction.SwitchMode &&
+                    selectedActionRadio != SetupAction.Uninstall)
+                {
+                    selectedActionRadio = (existingHealth != null &&
+                        string.Equals(existingHealth.RecommendedAction, "ConnectMuse", StringComparison.OrdinalIgnoreCase))
+                        ? SetupAction.ConnectMuse
+                        : SetupAction.Update;
+                }
+
+                rbUpdate = AddCompactActionRow(stack, wrapLabels, SetupAction.Update, "ActUpdateOrRepairTitle", "ActUpdateOrRepairDesc", false, rowMargin, rowPad);
+                rbConnectMuse = AddCompactActionRow(stack, wrapLabels, SetupAction.ConnectMuse, "ActConnectMuseTitle", "ActConnectMuseDesc", false, rowMargin, rowPad);
+                rbSwitchMode = AddCompactActionRow(stack, wrapLabels, SetupAction.SwitchMode, "ActSwitchModeTitle", "ActSwitchModeDesc", false, rowMargin, rowPad);
+                rbUninstall = AddCompactActionRow(stack, wrapLabels, SetupAction.Uninstall, "ActUninstallTitle", "ActUninstallDesc", true, new Padding(0, 0, 0, Dip(2)), rowPad);
+            }
+            else
+            {
+                if (selectedActionRadio != SetupAction.RotatePassword &&
+                    selectedActionRadio != SetupAction.FreshOverwrite &&
+                    selectedActionRadio != SetupAction.ManageGooglePack)
+                {
+                    selectedActionRadio = SetupAction.RotatePassword;
+                }
+
+                Label lblAdvHint = new Label
+                {
+                    Text = UiStrings.T("ActionAdvancedHint"),
+                    Font = MuseFonts.SmallBold,
+                    ForeColor = MusePalette.InkSecondary,
+                    BackColor = MusePalette.CanvasBg,
+                    AutoSize = true,
+                    UseMnemonic = false,
+                    Margin = DipPad(2, 2, 0, 6)
+                };
+                wrapLabels.Add(lblAdvHint);
+                AddStackItem(stack, lblAdvHint);
+
+                rbRotatePw = AddCompactActionRow(stack, wrapLabels, SetupAction.RotatePassword, "ActRotatePasswordTitle", "ActRotatePasswordDesc", false, rowMargin, rowPad);
+                rbFreshOverwrite = AddCompactActionRow(stack, wrapLabels, SetupAction.FreshOverwrite, "ActFreshOverwriteTitle", "ActFreshOverwriteDesc", false, rowMargin, rowPad);
+                rbGooglePack = AddCompactActionRow(stack, wrapLabels, SetupAction.ManageGooglePack, "ActGooglePackTitle", "ActGooglePackDesc", false, new Padding(0, 0, 0, Dip(2)), rowPad);
+            }
+
+            FlowLayoutPanel bottomToggleRow = new FlowLayoutPanel
             {
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = MusePalette.CanvasBg,
-                ColumnCount = 2,
-                RowCount = 4,
-                Margin = new Padding(0, 0, 0, Dip(2))
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Margin = DipPad(0, 6, 0, 0)
             };
-            actionGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            actionGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            actionGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            actionGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            actionGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            actionGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            rbUpdate = AddActionCardToGrid(actionGrid, 0, 0, gridDescLabels, SetupAction.Update, "ActUpdateTitle", "ActUpdateDesc", false, DipPad(0, 0, 6, 6), DipPad(14, 9, 12, 9));
-            rbRepair = AddActionCardToGrid(actionGrid, 1, 0, gridDescLabels, SetupAction.Repair, "ActRepairTitle", "ActRepairDesc", false, DipPad(6, 0, 0, 6), DipPad(14, 9, 12, 9));
-            rbConnectMuse = AddActionCardToGrid(actionGrid, 0, 1, gridDescLabels, SetupAction.ConnectMuse, "ActConnectMuseTitle", "ActConnectMuseDesc", false, DipPad(0, 0, 6, 6), DipPad(14, 9, 12, 9));
-            rbSwitchMode = AddActionCardToGrid(actionGrid, 1, 1, gridDescLabels, SetupAction.SwitchMode, "ActSwitchModeTitle", "ActSwitchModeDesc", false, DipPad(6, 0, 0, 6), DipPad(14, 9, 12, 9));
-            rbRotatePw = AddActionCardToGrid(actionGrid, 0, 2, gridDescLabels, SetupAction.RotatePassword, "ActRotatePasswordTitle", "ActRotatePasswordDesc", false, DipPad(0, 0, 6, 6), DipPad(14, 9, 12, 9));
-            rbGooglePack = AddActionCardToGrid(actionGrid, 1, 2, gridDescLabels, SetupAction.ManageGooglePack, "ActGooglePackTitle", "ActGooglePackDesc", false, DipPad(6, 0, 0, 6), DipPad(14, 9, 12, 9));
-            rbFreshOverwrite = AddActionCardToGrid(actionGrid, 0, 3, gridDescLabels, SetupAction.FreshOverwrite, "ActFreshOverwriteTitle", "ActFreshOverwriteShortDesc", false, DipPad(0, 0, 6, 0), DipPad(14, 9, 12, 9));
-            rbUninstall = AddActionCardToGrid(actionGrid, 1, 3, gridDescLabels, SetupAction.Uninstall, "ActUninstallTitle", "ActUninstallDesc", true, DipPad(6, 0, 0, 0), DipPad(14, 9, 12, 9));
-            AddStackItem(stack, actionGrid);
+            btnToggleAdvanced = new MuseButton
+            {
+                Text = UiStrings.T(showingAdvancedActions ? "BtnBackToMainOptions" : "BtnAdvancedOptions"),
+                Variant = MuseButtonVariant.Secondary,
+                IconKind = showingAdvancedActions ? MuseIconKind.ChevronLeft : MuseIconKind.ChevronRight,
+                IconOnRight = !showingAdvancedActions,
+                AutoSize = true,
+                Height = Dip(32),
+                Margin = DipPad(0, 0, 10, 0)
+            };
+            btnToggleAdvanced.Click += delegate
+            {
+                showingAdvancedActions = !showingAdvancedActions;
+                RenderPage(1);
+            };
+            bottomToggleRow.Controls.Add(btnToggleAdvanced);
 
             if (preflight.InterruptedCheckpointFound)
             {
-                FlowLayoutPanel backRecRow = new FlowLayoutPanel
-                {
-                    AutoSize = true,
-                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                    BackColor = MusePalette.CanvasBg,
-                    FlowDirection = FlowDirection.LeftToRight,
-                    WrapContents = false,
-                    Margin = DipPad(0, 8, 0, 0)
-                };
                 btnToggleRecoveryView = new MuseButton
                 {
                     Text = UiStrings.T("BtnBackToRecovery"),
                     Variant = MuseButtonVariant.Secondary,
                     AutoSize = true,
+                    Height = Dip(32),
                     Margin = Padding.Empty
                 };
                 btnToggleRecoveryView.Click += delegate
                 {
                     showingFullActionsDespiteInterrupt = false;
+                    showingAdvancedActions = false;
                     selectedActionRadio = SetupAction.ResumeInterrupted;
                     RenderPage(1);
                 };
-                backRecRow.Controls.Add(btnToggleRecoveryView);
-                AddStackItem(stack, backRecRow);
+                bottomToggleRow.Controls.Add(btnToggleRecoveryView);
             }
+            AddStackItem(stack, bottomToggleRow);
 
             UpdateActionCardStyles();
             contentPanel.Controls.Add(stack);
@@ -1479,21 +1648,238 @@ namespace MuseUnleashedSetup
             {
                 int innerW = GetContentInnerWidth();
                 ApplyScrollStackWidth(stack, innerW);
-                int metaAvailW = Math.Max(260, innerW - Dip(44));
-                int pillsTotalW = 0;
-                foreach (Control pill in metaRow.Controls)
-                    pillsTotalW += pill.GetPreferredSize(Size.Empty).Width + pill.Margin.Horizontal;
-                bool wrapMeta = pillsTotalW > metaAvailW;
-                if (metaRow.WrapContents != wrapMeta)
-                    metaRow.WrapContents = wrapMeta;
-                metaRow.MaximumSize = new Size(metaAvailW, 0);
+                int recheckW = btnRecheckHealth != null ? btnRecheckHealth.GetPreferredSize(Size.Empty).Width + Dip(16) : 0;
+                metaRow.MaximumSize = new Size(Math.Max(220, innerW - Dip(44) - recheckW), 0);
+                int msgW = Math.Max(240, innerW - Dip(70));
+                if (lblHealthMsg != null) lblHealthMsg.MaximumSize = new Size(msgW, 0);
+                if (healthSegsRow != null) healthSegsRow.MaximumSize = new Size(msgW, 0);
                 int bodyW = Math.Max(260, innerW - Dip(64));
                 foreach (Label wl in wrapLabels)
-                    wl.MaximumSize = new Size(bodyW, 0);
-                int gridColW = Math.Max(180, (innerW - Dip(12)) / 2 - Dip(54));
-                foreach (Label gl in gridDescLabels)
-                    gl.MaximumSize = new Size(gridColW, 0);
+                {
+                    if (wl != lblHealthMsg)
+                        wl.MaximumSize = new Size(bodyW, 0);
+                }
             };
+
+            if (!existingHealthTriggered)
+                StartExistingHealthCheckAsync(false);
+            else
+                ApplyExistingHealthUi();
+        }
+
+        string FriendlyHealthSegmentLabel(string rawName)
+        {
+            string n = (rawName ?? "").Trim();
+            if (string.Equals(n, "Tailscale", StringComparison.OrdinalIgnoreCase)) return UiStrings.T("HealthSeg_Tailscale");
+            if (string.Equals(n, "Jupyter", StringComparison.OrdinalIgnoreCase)) return UiStrings.T("HealthSeg_Jupyter");
+            if (string.Equals(n, "Tray", StringComparison.OrdinalIgnoreCase)) return UiStrings.T("HealthSeg_Tray");
+            if (string.Equals(n, "Kernels", StringComparison.OrdinalIgnoreCase)) return UiStrings.T("HealthSeg_Kernels");
+            if (n.IndexOf("agy", StringComparison.OrdinalIgnoreCase) >= 0) return UiStrings.T("HealthSeg_agy");
+            if (n.IndexOf("Hidden", StringComparison.OrdinalIgnoreCase) >= 0) return UiStrings.T("HealthSeg_HiddenWindow");
+            return n;
+        }
+
+        void StartExistingHealthCheckAsync(bool force)
+        {
+            if (force || !existingHealthTriggered)
+            {
+                int gen = ++existingHealthGen;
+                existingHealthTriggered = true;
+                existingHealthLoading = true;
+                if (force) existingHealth = null;
+                ApplyExistingHealthUi();
+
+                string root = preflight.ExistingInstallRoot;
+                bool isLeg = preflight.IsLegacyMuseForWindows;
+                bool stopped = preflight.ExistingUserStopped;
+                Thread t = new Thread((ThreadStart)delegate
+                {
+                    ExistingHealthReport res = Preflight.RunExistingHealthCheck(root, isLeg, stopped, BuildInfo.CommitSha);
+                    SafeBeginInvoke(delegate
+                    {
+                        if (gen != existingHealthGen) return;
+                        existingHealth = res;
+                        existingHealthLoading = false;
+                        ApplyExistingHealthUi();
+                    });
+                });
+                t.IsBackground = true;
+                t.Start();
+            }
+        }
+
+        void ApplyExistingHealthUi()
+        {
+            if (healthCard == null || healthCard.IsDisposed || lblHealthMsg == null || lblHealthMsg.IsDisposed)
+                return;
+
+            Color bg = MusePalette.PrimaryLight;
+            Color border = MusePalette.SandboxCardBorder;
+            Color accent = MusePalette.Primary;
+            Color msgColor = MusePalette.InkPrimary;
+            string msg = UiStrings.T("HealthChecking");
+            healthIcon = MuseIconKind.RunningDot;
+
+            if (!existingHealthLoading && existingHealth != null)
+            {
+                string st = existingHealth.Status ?? "check_failed";
+                if (st == "healthy_current")
+                {
+                    bg = MusePalette.SuccessBg;
+                    border = MusePalette.SuccessBorder;
+                    accent = MusePalette.Success;
+                    msgColor = MusePalette.SuccessHover;
+                    healthIcon = MuseIconKind.CheckCircle;
+                    msg = UiStrings.T("HealthHealthyCurrent");
+                }
+                else if (st == "healthy_update")
+                {
+                    bg = MusePalette.PrimaryLight;
+                    border = MusePalette.BorderStrong;
+                    accent = MusePalette.Primary;
+                    msgColor = MusePalette.PrimaryHover;
+                    healthIcon = MuseIconKind.InfoCircle;
+                    msg = UiStrings.T("HealthHealthyUpdate");
+                }
+                else if (st == "legacy_upgrade")
+                {
+                    bg = MusePalette.WarnBg;
+                    border = MusePalette.WarnBorder;
+                    accent = MusePalette.WarnAccent;
+                    msgColor = MusePalette.Warn;
+                    healthIcon = MuseIconKind.WarnCircle;
+                    msg = UiStrings.T("HealthLegacyUpgrade");
+                }
+                else if (st == "stopped")
+                {
+                    bg = MusePalette.WarnBg;
+                    border = MusePalette.WarnBorder;
+                    accent = MusePalette.WarnAccent;
+                    msgColor = MusePalette.Warn;
+                    healthIcon = MuseIconKind.WarnCircle;
+                    msg = UiStrings.T("HealthStopped");
+                }
+                else if (st == "issues")
+                {
+                    bg = MusePalette.DangerBg;
+                    border = MusePalette.DangerBorder;
+                    accent = MusePalette.Danger;
+                    msgColor = MusePalette.DangerHover;
+                    healthIcon = MuseIconKind.ErrorCircle;
+                    List<string> friendlyFails = new List<string>();
+                    foreach (string fn in existingHealth.FailedSegments)
+                    {
+                        string fl = FriendlyHealthSegmentLabel(fn);
+                        if (!string.IsNullOrEmpty(fl)) friendlyFails.Add(fl);
+                    }
+                    string failList = friendlyFails.Count > 0 ? string.Join(", ", friendlyFails.ToArray()) : UiStrings.T("HealthSeg_Tray");
+                    msg = UiStrings.F("HealthIssuesFmt", failList);
+                }
+                else
+                {
+                    bg = MusePalette.WarnBg;
+                    border = MusePalette.WarnBorder;
+                    accent = MusePalette.WarnAccent;
+                    msgColor = MusePalette.Warn;
+                    healthIcon = MuseIconKind.WarnCircle;
+                    msg = UiStrings.T("HealthCheckFailed");
+                }
+            }
+
+            healthCard.FillColor = bg;
+            healthCard.BorderColor = border;
+            healthCard.AccentBarColor = accent;
+            foreach (Control c in healthCard.Controls) c.BackColor = bg;
+            if (healthCard.Controls.Count > 0)
+            {
+                foreach (Control cc in healthCard.Controls[0].Controls)
+                {
+                    cc.BackColor = bg;
+                    foreach (Control ccc in cc.Controls)
+                    {
+                        if (!(ccc is MusePillBadge) && !(ccc is MuseButton))
+                            ccc.BackColor = bg;
+                    }
+                }
+            }
+            if (healthIconBox != null && !healthIconBox.IsDisposed) { healthIconBox.BackColor = bg; healthIconBox.Invalidate(); }
+            lblHealthMsg.BackColor = bg;
+            lblHealthMsg.ForeColor = msgColor;
+            lblHealthMsg.Text = msg;
+            if (btnRecheckHealth != null && !btnRecheckHealth.IsDisposed)
+                btnRecheckHealth.Enabled = !existingHealthLoading;
+
+            if (healthSegsRow != null && !healthSegsRow.IsDisposed)
+            {
+                healthSegsRow.SuspendLayout();
+                try
+                {
+                    while (healthSegsRow.Controls.Count > 0)
+                    {
+                        Control old = healthSegsRow.Controls[0];
+                        healthSegsRow.Controls.RemoveAt(0);
+                        try { old.Dispose(); } catch { }
+                    }
+                    healthSegsRow.BackColor = bg;
+                    if (!existingHealthLoading && existingHealth != null && existingHealth.Segments.Count > 0)
+                    {
+                        foreach (ExistingHealthSegment seg in existingHealth.Segments)
+                        {
+                            if (string.Equals(seg.State, "SKIP", StringComparison.OrdinalIgnoreCase)) continue;
+                            bool ok = string.Equals(seg.State, "PASS", StringComparison.OrdinalIgnoreCase);
+                            string sLabel = FriendlyHealthSegmentLabel(seg.Name);
+                            healthSegsRow.Controls.Add(new MusePillBadge
+                            {
+                                Text = UiStrings.F(ok ? "HealthSegOkFmt" : "HealthSegFailFmt", sLabel),
+                                FillColor = ok ? MusePalette.SuccessBg : MusePalette.DangerBg,
+                                BorderColor = ok ? MusePalette.SuccessBorder : MusePalette.DangerBorder,
+                                TextColor = ok ? MusePalette.SuccessHover : MusePalette.DangerHover,
+                                Margin = new Padding(0, 0, 6, 2)
+                            });
+                        }
+                    }
+                    healthSegsRow.Visible = healthSegsRow.Controls.Count > 0;
+                }
+                finally
+                {
+                    healthSegsRow.ResumeLayout(true);
+                }
+            }
+
+            SetupAction recAct = SetupAction.Update;
+            bool showBadge = (!existingHealthLoading && existingHealth != null);
+            if (showBadge && string.Equals(existingHealth.RecommendedAction, "ConnectMuse", StringComparison.OrdinalIgnoreCase))
+                recAct = SetupAction.ConnectMuse;
+
+            foreach (ActionCardBinding b in actionCardBindings)
+            {
+                if (b.RecommendedBadge != null && !b.RecommendedBadge.IsDisposed)
+                {
+                    b.RecommendedBadge.Text = UiStrings.T("BadgeRecommended");
+                    b.RecommendedBadge.Visible = (showBadge && b.Action == recAct);
+                }
+            }
+
+            if (showBadge && !userPickedAction && !showingAdvancedActions)
+            {
+                syncingActionRadios = true;
+                try
+                {
+                    selectedActionRadio = recAct;
+                    foreach (ActionCardBinding b in actionCardBindings)
+                    {
+                        if (b.Radio != null && !b.Radio.IsDisposed)
+                            b.Radio.Checked = (b.Action == recAct);
+                    }
+                }
+                finally
+                {
+                    syncingActionRadios = false;
+                }
+                UpdateActionCardStyles();
+            }
+
+            TriggerContentReflow();
         }
 
         void RenderRecoveryActionPage()
@@ -1688,21 +2074,17 @@ namespace MuseUnleashedSetup
             };
         }
 
-        RadioButton AddActionCardToGrid(TableLayoutPanel grid, int col, int row, List<Label> descTracker, SetupAction action, string titleKey, string descKey, bool isDanger, Padding margin, Padding cardPadding)
+        RadioButton AddCompactActionRow(TableLayoutPanel stack, List<Label> wrapLabels, SetupAction action, string titleKey, string descKey, bool isDanger, Padding margin, Padding cardPadding)
         {
             RoundedCardPanel card;
-            RadioButton rb = BuildActionCardControl(descTracker, action, titleKey, descKey, isDanger, margin, cardPadding, out card);
-            card.Dock = DockStyle.Fill;
-            grid.Controls.Add(card, col, row);
+            RadioButton rb = BuildActionCardControl(wrapLabels, action, titleKey, descKey, isDanger, margin, cardPadding, out card);
+            AddStackItem(stack, card);
             return rb;
         }
 
         RadioButton AddActionCard(TableLayoutPanel stack, List<Label> wrapLabels, SetupAction action, string titleKey, string descKey, bool isDanger)
         {
-            RoundedCardPanel card;
-            RadioButton rb = BuildActionCardControl(wrapLabels, action, titleKey, descKey, isDanger, new Padding(0, 0, 0, Dip(10)), DipPad(18, 13, 16, 13), out card);
-            AddStackItem(stack, card);
-            return rb;
+            return AddCompactActionRow(stack, wrapLabels, action, titleKey, descKey, isDanger, new Padding(0, 0, 0, Dip(10)), DipPad(18, 13, 16, 13));
         }
 
         RadioButton BuildActionCardControl(List<Label> descTracker, SetupAction action, string titleKey, string descKey, bool isDanger, Padding margin, Padding cardPadding, out RoundedCardPanel card)
@@ -1729,6 +2111,17 @@ namespace MuseUnleashedSetup
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
+            TableLayoutPanel headerRow = new TableLayoutPanel();
+            headerRow.Dock = DockStyle.Fill;
+            headerRow.AutoSize = true;
+            headerRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            headerRow.ColumnCount = 2;
+            headerRow.RowCount = 1;
+            headerRow.Margin = new Padding(0, 0, 0, Dip(2));
+            headerRow.BackColor = MusePalette.Surface;
+            headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
             RadioButton rb = new RadioButton();
             rb.Text = UiStrings.T(titleKey);
             rb.Font = MuseFonts.CardTitle;
@@ -1737,8 +2130,22 @@ namespace MuseUnleashedSetup
             rb.AutoSize = true;
             rb.UseMnemonic = false;
             rb.Cursor = Cursors.Hand;
-            rb.Margin = new Padding(0, 0, 0, Dip(3));
+            rb.Anchor = AnchorStyles.Left;
+            rb.Margin = Padding.Empty;
             rb.Checked = (selectedActionRadio == action);
+
+            MusePillBadge recBadge = new MusePillBadge();
+            recBadge.Text = UiStrings.T("BadgeRecommended");
+            recBadge.FillColor = MusePalette.PrimaryLight;
+            recBadge.BorderColor = MusePalette.BorderStrong;
+            recBadge.TextColor = MusePalette.PrimaryHover;
+            recBadge.Anchor = AnchorStyles.Right;
+            recBadge.Cursor = Cursors.Hand;
+            recBadge.Margin = DipPad(8, 0, 0, 0);
+            recBadge.Visible = false;
+
+            headerRow.Controls.Add(rb, 0, 0);
+            headerRow.Controls.Add(recBadge, 1, 0);
 
             Label desc = new Label();
             desc.Text = UiStrings.T(descKey);
@@ -1752,14 +2159,16 @@ namespace MuseUnleashedSetup
             desc.Cursor = Cursors.Hand;
             descTracker.Add(desc);
 
-            inner.Controls.Add(rb, 0, 0);
+            inner.Controls.Add(headerRow, 0, 0);
             inner.Controls.Add(desc, 0, 1);
             card.Controls.Add(inner);
 
             ActionCardBinding binding = new ActionCardBinding
             {
                 Card = card,
+                HeaderRow = headerRow,
                 Radio = rb,
+                RecommendedBadge = recBadge,
                 Desc = desc,
                 Action = action,
                 IsDanger = isDanger
@@ -1770,6 +2179,7 @@ namespace MuseUnleashedSetup
             rb.CheckedChanged += delegate
             {
                 if (syncingActionRadios || !rb.Checked) return;
+                userPickedAction = true;
                 syncingActionRadios = true;
                 try
                 {
@@ -1787,7 +2197,7 @@ namespace MuseUnleashedSetup
                 UpdateActionCardStyles();
             };
 
-            EventHandler pick = delegate { rb.Checked = true; };
+            EventHandler pick = delegate { userPickedAction = true; rb.Checked = true; };
             EventHandler enter = delegate
             {
                 if (!binding.Hovered) { binding.Hovered = true; UpdateActionCardStyles(); }
@@ -1802,9 +2212,13 @@ namespace MuseUnleashedSetup
             };
             card.Click += pick;
             inner.Click += pick;
+            headerRow.Click += pick;
+            recBadge.Click += pick;
             desc.Click += pick;
             card.MouseEnter += enter; card.MouseLeave += leave;
             inner.MouseEnter += enter; inner.MouseLeave += leave;
+            headerRow.MouseEnter += enter; headerRow.MouseLeave += leave;
+            recBadge.MouseEnter += enter; recBadge.MouseLeave += leave;
             rb.MouseEnter += enter; rb.MouseLeave += leave;
             desc.MouseEnter += enter; desc.MouseLeave += leave;
 
@@ -1842,6 +2256,7 @@ namespace MuseUnleashedSetup
                 b.Card.BorderColor = border;
                 b.Card.BorderThickness = thick;
                 if (b.Card.Controls.Count > 0) b.Card.Controls[0].BackColor = bg;
+                if (b.HeaderRow != null && !b.HeaderRow.IsDisposed) b.HeaderRow.BackColor = bg;
                 b.Radio.BackColor = bg;
                 b.Desc.BackColor = bg;
             }
@@ -2333,9 +2748,44 @@ namespace MuseUnleashedSetup
         internal void TestToggleRecoveryView(bool showAll)
         {
             showingFullActionsDespiteInterrupt = showAll;
+            showingAdvancedActions = false;
             selectedActionRadio = showAll ? SetupAction.Update : SetupAction.ResumeInterrupted;
             RenderPage(1);
         }
+        internal bool TestLangSelectorVisible { get { return langSelectorPanel != null && !langSelectorPanel.IsDisposed && langSelectorPanel.Visible; } }
+        internal void TestSelectLanguage(string lang) { SelectLanguage(lang); }
+        internal bool TestShowingAdvancedActions { get { return showingAdvancedActions; } }
+        internal void TestToggleAdvancedActions(bool showAdvanced)
+        {
+            showingAdvancedActions = showAdvanced;
+            RenderPage(1);
+        }
+        internal void TestApplyExistingHealthReport(ExistingHealthReport report)
+        {
+            existingHealthGen++;
+            existingHealthTriggered = true;
+            existingHealthLoading = false;
+            existingHealth = report;
+            ApplyExistingHealthUi();
+        }
+        internal SetupAction TestRecommendedBadgeAction
+        {
+            get
+            {
+                foreach (ActionCardBinding b in actionCardBindings)
+                {
+                    if (b.RecommendedBadge != null && !b.RecommendedBadge.IsDisposed && b.RecommendedBadge.Visible)
+                        return b.Action;
+                }
+                return SetupAction.FreshInstall;
+            }
+        }
+        internal void TestUserPickAction(SetupAction action)
+        {
+            userPickedAction = true;
+            TestSelectAction(action);
+        }
+        internal bool TestSkipLiveBridgeWake = false;
         internal void TestSimulateHandoffCompletedOnce()
         {
             handoffState = "done";
@@ -4333,8 +4783,21 @@ namespace MuseUnleashedSetup
                     {
                         if (InstallEngine.IsHandoffResumableOnDisk(options.InstallRoot))
                         {
-                            engine.EnsureBridgeStartedForHandoff(options);
-                            lastOutcome = engine.PrepareExistingPairingOutcome(options);
+                            if (TestSkipLiveBridgeWake)
+                            {
+                                lastOutcome = new InstallOutcome { Success = true, PasswordPreservedWithoutPlaintext = true, LogPath = engine.PrimaryLogPath };
+                            }
+                            else
+                            {
+                                InstallOptions wakeOpt = options;
+                                Thread wakeThread = new Thread((ThreadStart)delegate
+                                {
+                                    engine.EnsureBridgeStartedForHandoff(wakeOpt);
+                                });
+                                wakeThread.IsBackground = true;
+                                wakeThread.Start();
+                                lastOutcome = engine.PrepareExistingPairingOutcome(options);
+                            }
                             RenderPage(6);
                         }
                         else
@@ -4376,15 +4839,10 @@ namespace MuseUnleashedSetup
                 ResetOptionsFromPreflight();
                 if (rbUpdate != null && rbUpdate.Checked)
                 {
-                    options.Action = SetupAction.Update;
-                    handoffFromFinish = false;
-                    handoffReleased = false;
-                    if (!ConfirmLegacySeedIfNeeded() || !ConfirmBusyKernelsIfAny()) return;
-                    RenderPage(5);
-                }
-                else if (rbRepair != null && rbRepair.Checked)
-                {
-                    options.Action = SetupAction.Repair;
+                    bool repairOnly = (existingHealth != null &&
+                        string.Equals(existingHealth.Status, "issues", StringComparison.OrdinalIgnoreCase) &&
+                        existingHealth.VersionMatches);
+                    options.Action = repairOnly ? SetupAction.Repair : SetupAction.Update;
                     handoffFromFinish = false;
                     handoffReleased = false;
                     if (!ConfirmLegacySeedIfNeeded() || !ConfirmBusyKernelsIfAny()) return;

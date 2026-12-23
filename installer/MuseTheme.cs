@@ -51,43 +51,66 @@ namespace MuseUnleashedSetup
             return CreateFont("Microsoft JhengHei UI", size, FontStyle.Bold, "Segoe UI");
         }
 
-        static bool IsZh { get { return string.Equals(UiStrings.CurrentLang, "zh-TW", StringComparison.OrdinalIgnoreCase); } }
+        static Font CreateZhCnRegular(float size)
+        {
+            return CreateFont("Microsoft YaHei UI", size, FontStyle.Regular, "Microsoft JhengHei UI");
+        }
+
+        static Font CreateZhCnBold(float size)
+        {
+            return CreateFont("Microsoft YaHei UI", size, FontStyle.Bold, "Microsoft JhengHei UI");
+        }
+
+        static bool IsZhTw { get { return string.Equals(UiStrings.CurrentLang, "zh-TW", StringComparison.OrdinalIgnoreCase); } }
+        static bool IsZhCn { get { return string.Equals(UiStrings.CurrentLang, "zh-CN", StringComparison.OrdinalIgnoreCase); } }
 
         static readonly Font bodyEn = new Font("Segoe UI", 9.5f, FontStyle.Regular);
         static readonly Font bodyZh = CreateZhRegular(9.4f);
+        static readonly Font bodyZhCn = CreateZhCnRegular(9.4f);
         static readonly Font bodyMedEn = CreateEnSemibold(9.5f);
         static readonly Font bodyMedZh = CreateZhBold(9.4f);
+        static readonly Font bodyMedZhCn = CreateZhCnBold(9.4f);
         static readonly Font bodyLargeEn = new Font("Segoe UI", 10.0f, FontStyle.Regular);
         static readonly Font bodyLargeZh = CreateZhRegular(9.8f);
+        static readonly Font bodyLargeZhCn = CreateZhCnRegular(9.8f);
         static readonly Font sectionTitleEn = CreateEnSemibold(10.0f);
         static readonly Font sectionTitleZh = CreateZhBold(9.8f);
+        static readonly Font sectionTitleZhCn = CreateZhCnBold(9.8f);
         static readonly Font cardTitleEn = CreateEnSemibold(10.2f);
         static readonly Font cardTitleZh = CreateZhBold(10.0f);
+        static readonly Font cardTitleZhCn = CreateZhCnBold(10.0f);
         static readonly Font pageTitleEn = CreateEnSemibold(13.8f);
         static readonly Font pageTitleZh = CreateZhBold(13.2f);
+        static readonly Font pageTitleZhCn = CreateZhCnBold(13.2f);
         static readonly Font brandKickerEn = CreateEnSemibold(8.3f);
         static readonly Font brandKickerZh = CreateEnSemibold(8.3f);
+        static readonly Font brandKickerZhCn = CreateEnSemibold(8.3f);
         static readonly Font smallEn = new Font("Segoe UI", 8.8f, FontStyle.Regular);
         static readonly Font smallZh = CreateZhRegular(8.8f);
+        static readonly Font smallZhCn = CreateZhCnRegular(8.8f);
         static readonly Font smallBoldEn = CreateEnSemibold(8.7f);
         static readonly Font smallBoldZh = CreateZhBold(8.7f);
+        static readonly Font smallBoldZhCn = CreateZhCnBold(8.7f);
         static readonly Font badgeEn = CreateEnSemibold(8.2f);
         static readonly Font badgeZh = CreateZhBold(8.3f);
+        static readonly Font badgeZhCn = CreateZhCnBold(8.3f);
         static readonly Font buttonEn = CreateEnSemibold(9.5f);
         static readonly Font buttonZh = CreateZhBold(9.4f);
+        static readonly Font buttonZhCn = CreateZhCnBold(9.4f);
         static readonly Font buttonPillEn = CreateEnSemibold(8.8f);
         static readonly Font buttonPillZh = CreateZhBold(8.8f);
+        static readonly Font buttonPillZhCn = CreateZhCnBold(8.8f);
 
-        public static Font Body { get { return IsZh ? bodyZh : bodyEn; } }
-        public static Font BodyMedium { get { return IsZh ? bodyMedZh : bodyMedEn; } }
-        public static Font BodyLarge { get { return IsZh ? bodyLargeZh : bodyLargeEn; } }
-        public static Font SectionTitle { get { return IsZh ? sectionTitleZh : sectionTitleEn; } }
-        public static Font CardTitle { get { return IsZh ? cardTitleZh : cardTitleEn; } }
-        public static Font PageTitle { get { return IsZh ? pageTitleZh : pageTitleEn; } }
-        public static Font BrandKicker { get { return IsZh ? brandKickerZh : brandKickerEn; } }
-        public static Font Small { get { return IsZh ? smallZh : smallEn; } }
-        public static Font SmallBold { get { return IsZh ? smallBoldZh : smallBoldEn; } }
-        public static Font Badge { get { return IsZh ? badgeZh : badgeEn; } }
+        public static Font Body { get { return IsZhCn ? bodyZhCn : (IsZhTw ? bodyZh : bodyEn); } }
+        public static Font BodyMedium { get { return IsZhCn ? bodyMedZhCn : (IsZhTw ? bodyMedZh : bodyMedEn); } }
+        public static Font BodyLarge { get { return IsZhCn ? bodyLargeZhCn : (IsZhTw ? bodyLargeZh : bodyLargeEn); } }
+        public static Font SectionTitle { get { return IsZhCn ? sectionTitleZhCn : (IsZhTw ? sectionTitleZh : sectionTitleEn); } }
+        public static Font CardTitle { get { return IsZhCn ? cardTitleZhCn : (IsZhTw ? cardTitleZh : cardTitleEn); } }
+        public static Font PageTitle { get { return IsZhCn ? pageTitleZhCn : (IsZhTw ? pageTitleZh : pageTitleEn); } }
+        public static Font BrandKicker { get { return IsZhCn ? brandKickerZhCn : (IsZhTw ? brandKickerZh : brandKickerEn); } }
+        public static Font Small { get { return IsZhCn ? smallZhCn : (IsZhTw ? smallZh : smallEn); } }
+        public static Font SmallBold { get { return IsZhCn ? smallBoldZhCn : (IsZhTw ? smallBoldZh : smallBoldEn); } }
+        public static Font Badge { get { return IsZhCn ? badgeZhCn : (IsZhTw ? badgeZh : badgeEn); } }
         static bool ContainsCjk(string text)
         {
             if (string.IsNullOrEmpty(text)) return false;
@@ -99,9 +122,16 @@ namespace MuseUnleashedSetup
             return false;
         }
 
-        public static Font Button { get { return IsZh ? buttonZh : buttonEn; } }
-        public static Font ButtonPill { get { return IsZh ? buttonPillZh : buttonPillEn; } }
-        public static Font ButtonPillFor(string text) { return (IsZh || ContainsCjk(text)) ? buttonPillZh : buttonPillEn; }
+        public static Font Button { get { return IsZhCn ? buttonZhCn : (IsZhTw ? buttonZh : buttonEn); } }
+        public static Font ButtonPill { get { return IsZhCn ? buttonPillZhCn : (IsZhTw ? buttonPillZh : buttonPillEn); } }
+        public static Font ButtonPillFor(string text)
+        {
+            if (IsZhCn) return buttonPillZhCn;
+            if (IsZhTw) return buttonPillZh;
+            if (!string.IsNullOrEmpty(text) && (text.IndexOf('\u7b80') >= 0 || text.IndexOf('\u4f53') >= 0))
+                return buttonPillZhCn;
+            return ContainsCjk(text) ? buttonPillZh : buttonPillEn;
+        }
         public static readonly Font Mono = new Font("Consolas", 9.3f, FontStyle.Regular);
         public static readonly Font MonoLog = new Font("Consolas", 8.6f, FontStyle.Regular);
         public static readonly Font PairCode = new Font("Consolas", 18.5f, FontStyle.Bold);

@@ -1151,18 +1151,22 @@ namespace MuseUnleashedSetup {
             Application.EnableVisualStyles();
             string fakeProfile = args[0];
 
-            // 1. Verify ALL InstallEngine step IDs are localized in both zh-TW and en
+            // 1. Verify ALL InstallEngine step IDs & full key parity across zh-TW, zh-CN, and en
             string[] allStepIds = new string[] {
                 "preflight", "payload", "python", "tailscale", "venv_jupyter", "password",
                 "tray_and_acl", "firewall", "scheduled_tasks", "verify_bridge",
-                "google_pack", "uninst_tasks", "uninst_procs", "uninst_fw", "uninst_data", "uninstall"
+                "cloud_handoff", "google_pack", "uninst_tasks", "uninst_procs", "uninst_fw", "uninst_data", "uninstall"
             };
-            foreach (string lang in new string[] { "zh-TW", "en" }) {
+            string[] allUiKeys = UiStrings.AllKeys();
+            foreach (string lang in new string[] { "zh-TW", "zh-CN", "en" }) {
                 UiStrings.SetLanguage(lang);
                 foreach (string sid in allStepIds) {
                     string k = "StepLabel_" + sid;
                     string val = UiStrings.T(k);
                     Assert(val != k && !string.IsNullOrEmpty(val), "Missing UiStrings key " + k + " in " + lang);
+                }
+                foreach (string key in allUiKeys) {
+                    Assert(UiStrings.HasKey(lang, key), "UiStrings key missing in " + lang + ": " + key);
                 }
             }
 
@@ -1218,7 +1222,7 @@ namespace MuseUnleashedSetup {
             pf.ExistingHasBootTask = true;
             pf.ExistingSandboxDir = Path.Combine(fakeInstNoPw, "workspace");
 
-            foreach (string lang in new string[] { "zh-TW", "en" }) {
+            foreach (string lang in new string[] { "zh-TW", "zh-CN", "en" }) {
                 UiStrings.SetLanguage(lang);
                 using (WizardForm form = new WizardForm(pf)) {
                     // Verify fixed-size, non-resizable wizard window
@@ -1232,7 +1236,8 @@ namespace MuseUnleashedSetup {
                     form.Show();
                     Application.DoEvents();
 
-                    // Page 0: Welcome + Repo URL card & Copy URL feedback + ZERO vertical scrollbar
+                    // Page 0: Welcome + 3-language selector VISIBLE + Repo URL card & Copy URL feedback + ZERO vertical scrollbar
+                    Assert(form.TestLangSelectorVisible, lang + " Page 0 MUST show 3-language selector");
                     Assert(form.TestRepoUrlText == "https://github.com/will095614/MuseUnleashed", lang + " Page 0 Repo URL mismatch: " + form.TestRepoUrlText);
                     form.TestClickCopyRepoUrl();
                     Application.DoEvents();
@@ -1241,8 +1246,10 @@ namespace MuseUnleashedSetup {
                         Assert(!form.TestContentVerticalScrollVisible, lang + " Page 0 overflowed fixed window vertically!");
                     RenderSnap(form, lang + "_p0");
 
-                    // Page 1: Action -> Connect / Re-pair with Muse enters Page 6 directly without rotating password
-                    form.TestOpenPage(1, SetupAction.Update, null); Application.DoEvents(); RenderSnap(form, lang + "_p1");
+                    // Page 1: Action -> language selector MUST be HIDDEN on pages 1-7!
+                    form.TestOpenPage(1, SetupAction.Update, null); Application.DoEvents();
+                    Assert(!form.TestLangSelectorVisible, lang + " Page 1 MUST hide language selector");
+                    RenderSnap(form, lang + "_p1");
                     form.TestSelectAction(SetupAction.ConnectMuse);
                     form.TestClickNext();
                     Application.DoEvents();
@@ -2034,7 +2041,32 @@ namespace MuseUnleashedSetup {
                 File.WriteAllText(Path.Combine(intactRoot, @"MuseBridge\JupyterConfig\jupyter_server_config.json"), "{}");
                 File.WriteAllText(Path.Combine(intactRoot, @"MuseBridge\Tray\jupyter-password.txt"), "IntactHandoffPasswordAtLeast32Chars!!!!\n");
 
-                foreach (string lang in new string[] { "zh-TW", "en" }) {
+                // 6. Verify all 6 Preflight.EvaluateExistingHealth outcomes
+                string passJson = "{\"overall\":\"PASS\",\"failed\":[],\"segments\":[{\"name\":\"Tailscale\",\"state\":\"PASS\"},{\"name\":\"Jupyter\",\"state\":\"PASS\"},{\"name\":\"Tray\",\"state\":\"PASS\"},{\"name\":\"Kernels\",\"state\":\"PASS\"},{\"name\":\"agy CLI\",\"state\":\"SKIP\"},{\"name\":\"Hidden-window audit\",\"state\":\"PASS\"}]}";
+                string failJson = "{\"overall\":\"FAIL\",\"failed\":[\"Tailscale\",\"Tray\"],\"segments\":[{\"name\":\"Tailscale\",\"state\":\"FAIL\"},{\"name\":\"Jupyter\",\"state\":\"PASS\"},{\"name\":\"Tray\",\"state\":\"FAIL\"},{\"name\":\"Hidden-window audit\",\"state\":\"PASS\"}]}";
+
+                ExistingHealthReport hLeg = Preflight.EvaluateExistingHealth(true, false, "abc", "abc", true, 0, passJson);
+                Assert(hLeg.Status == "legacy_upgrade" && hLeg.RecommendedAction == "Update", "legacy_upgrade failed");
+
+                ExistingHealthReport hStop = Preflight.EvaluateExistingHealth(false, true, "abc", "abc", true, 0, passJson);
+                Assert(hStop.Status == "stopped" && hStop.RecommendedAction == "Update", "stopped failed");
+
+                ExistingHealthReport hBad = Preflight.EvaluateExistingHealth(false, false, "abc", "abc", false, -1, "");
+                Assert(hBad.Status == "check_failed" && hBad.RecommendedAction == "Update", "check_failed missing failed");
+
+                ExistingHealthReport hBadJson = Preflight.EvaluateExistingHealth(false, false, "abc", "abc", true, 0, "{not-json");
+                Assert(hBadJson.Status == "check_failed" && hBadJson.RecommendedAction == "Update", "check_failed bad json failed");
+
+                ExistingHealthReport hIss = Preflight.EvaluateExistingHealth(false, false, "abc", "abc", true, 1, failJson);
+                Assert(hIss.Status == "issues" && hIss.RecommendedAction == "Update" && hIss.FailedSegments.Count == 2, "issues failed");
+
+                ExistingHealthReport hUpd = Preflight.EvaluateExistingHealth(false, false, "old111", "new222", true, 0, passJson);
+                Assert(hUpd.Status == "healthy_update" && hUpd.RecommendedAction == "Update" && !hUpd.VersionMatches, "healthy_update failed");
+
+                ExistingHealthReport hCur = Preflight.EvaluateExistingHealth(false, false, "same123", "same123", true, 0, passJson);
+                Assert(hCur.Status == "healthy_current" && hCur.RecommendedAction == "ConnectMuse" && hCur.VersionMatches, "healthy_current failed");
+
+                foreach (string lang in new string[] { "zh-TW", "zh-CN", "en" }) {
                     UiStrings.SetLanguage(lang);
 
                     // Scenario A: Mid-install interrupted on custom path (ExistingInstallFound=false)
@@ -2051,12 +2083,14 @@ namespace MuseUnleashedSetup {
                         form.ShowInTaskbar = false;
                         form.Show();
                         Application.DoEvents();
+                        Assert(form.TestLangSelectorVisible, lang + " Scenario A Page 0 must show 3-language selector");
                         if (form.Height >= 796)
                             Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario A Page 0 overflowed vertically!");
                         SaveSnap(form, snapDir, lang + "_p0_interrupted");
 
                         form.TestClickNext();
                         Application.DoEvents();
+                        Assert(!form.TestLangSelectorVisible, lang + " Scenario A Page 1 must hide language selector");
                         Assert(form.TestCurrentPage == 1 && form.TestRecoveryViewActive, lang + " Page 0 must enter Page 1 Recovery View");
                         Assert(form.TestHasResumeAction && form.TestHasFreshOverwriteAction, lang + " Recovery View missing Resume or FreshOverwrite");
                         Assert(form.TestSelectedAction == SetupAction.ResumeInterrupted, lang + " Recovery View must default-select Resume");
@@ -2070,8 +2104,6 @@ namespace MuseUnleashedSetup {
                         Assert(form.TestCurrentPage == 2 && form.TestOptionsAction == SetupAction.FreshOverwrite,
                             lang + " FreshOverwrite must navigate to Page 2");
                         Assert(!form.TestInstallPathReadOnly, lang + " FreshOverwrite Page 2 must keep InstallPath editable");
-                        if (lang == "zh-TW")
-                            SaveSnap(form, snapDir, lang + "_p2_overwrite");
                         form.TestNavigateBack();
                         Application.DoEvents();
                         Assert(form.TestCurrentPage == 1, lang + " Back from FreshOverwrite Page 2 must return to Page 1");
@@ -2095,6 +2127,7 @@ namespace MuseUnleashedSetup {
                         InterruptedCheckpointFound = true, InterruptedCheckpoint = hoCp
                     };
                     using (WizardForm form = new WizardForm(pfB)) {
+                        form.TestSkipLiveBridgeWake = true;
                         form.StartPosition = FormStartPosition.Manual;
                         form.Location = new Point(-32000, -32000);
                         form.ShowInTaskbar = false;
@@ -2102,14 +2135,18 @@ namespace MuseUnleashedSetup {
                         form.TestClickNext();
                         Application.DoEvents();
                         Assert(form.TestRecoveryViewActive, lang + " Scenario B expected Recovery View");
-                        SaveSnap(form, snapDir, lang + "_p1_recovery_handoff");
 
-                        // Toggle to full management view & back (Scenario D)
+                        // Toggle to 4-row main management view -> Advanced options -> back (Scenario D)
                         form.TestToggleRecoveryView(true);
                         Application.DoEvents();
-                        Assert(!form.TestRecoveryViewActive && form.TestHasFreshOverwriteAction, lang + " Scenario D show-all toggle failed");
+                        Assert(!form.TestRecoveryViewActive && !form.TestShowingAdvancedActions, lang + " Scenario D main 4-row view failed");
                         if (form.Height >= 796)
-                            Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario D 2x4 grid overflowed vertically!");
+                            Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario D 4-row view overflowed vertically!");
+                        form.TestToggleAdvancedActions(true);
+                        Application.DoEvents();
+                        Assert(form.TestShowingAdvancedActions && form.TestHasFreshOverwriteAction, lang + " Scenario D advanced view missing FreshOverwrite");
+                        if (form.Height >= 796)
+                            Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario D advanced view overflowed vertically!");
                         form.TestToggleRecoveryView(false);
                         Application.DoEvents();
                         Assert(form.TestRecoveryViewActive, lang + " Scenario D back-to-recovery toggle failed");
@@ -2134,7 +2171,7 @@ namespace MuseUnleashedSetup {
                         form.Close();
                     }
 
-                    // Scenario C: Normal healthy existing install (2x4 grid including FreshOverwrite)
+                    // Scenario C: Normal healthy existing install (4 horizontal rows + auto health + Recommended badge + Advanced options)
                     PreflightReport pfC = new PreflightReport {
                         ArchitectureSupported = true, IsAdmin = true, FreeDiskMbSystemDrive = 96000,
                         InteractiveUser = "testuser", InteractiveUserProfile = fakeProfile,
@@ -2146,13 +2183,48 @@ namespace MuseUnleashedSetup {
                         form.Location = new Point(-32000, -32000);
                         form.ShowInTaskbar = false;
                         form.Show();
+                        Application.DoEvents();
+                        Assert(form.TestLangSelectorVisible, lang + " Scenario C Page 0 must show 3-language selector");
+                        SaveSnap(form, snapDir, lang + "_p0_normal");
+
                         form.TestClickNext();
                         Application.DoEvents();
-                        Assert(form.TestCurrentPage == 1 && !form.TestRecoveryViewActive, lang + " Scenario C expected normal Page 1");
-                        Assert(form.TestHasFreshOverwriteAction, lang + " Scenario C 2x4 grid must include FreshOverwrite");
+                        Assert(!form.TestLangSelectorVisible, lang + " Scenario C Page 1 must hide language selector");
+                        Assert(form.TestCurrentPage == 1 && !form.TestRecoveryViewActive && !form.TestShowingAdvancedActions,
+                            lang + " Scenario C expected normal 4-row Page 1");
+
+                        // 1. Healthy & current -> Recommends & auto-selects ConnectMuse
+                        form.TestApplyExistingHealthReport(hCur);
+                        Application.DoEvents();
+                        Assert(form.TestRecommendedBadgeAction == SetupAction.ConnectMuse, lang + " healthy_current badge must be ConnectMuse");
+                        Assert(form.TestSelectedAction == SetupAction.ConnectMuse, lang + " healthy_current must auto-select ConnectMuse");
                         if (form.Height >= 796)
-                            Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario C 2x4 grid overflowed vertically!");
-                        SaveSnap(form, snapDir, lang + "_p1_normal_2x4");
+                            Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario C healthy 4-row overflowed vertically!");
+                        SaveSnap(form, snapDir, lang + "_p1_main_healthy");
+
+                        // 2. Issues detected (before manual click) -> moves badge & auto-selection to Update (Update or repair)
+                        form.TestApplyExistingHealthReport(hIss);
+                        Application.DoEvents();
+                        Assert(form.TestRecommendedBadgeAction == SetupAction.Update, lang + " issues badge must be Update");
+                        Assert(form.TestSelectedAction == SetupAction.Update, lang + " issues must auto-select Update");
+                        if (form.Height >= 796)
+                            Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario C issues 4-row overflowed vertically!");
+                        SaveSnap(form, snapDir, lang + "_p1_main_issues");
+
+                        // 3. Explicit user pick must NOT be hijacked when health check finishes later
+                        form.TestUserPickAction(SetupAction.SwitchMode);
+                        form.TestApplyExistingHealthReport(hCur);
+                        Application.DoEvents();
+                        Assert(form.TestRecommendedBadgeAction == SetupAction.ConnectMuse, lang + " badge should update to ConnectMuse");
+                        Assert(form.TestSelectedAction == SetupAction.SwitchMode, lang + " user-picked SwitchMode MUST NOT be hijacked!");
+
+                        // 4. Advanced options 3-row view -> FreshOverwrite navigates to Page 2
+                        form.TestToggleAdvancedActions(true);
+                        Application.DoEvents();
+                        Assert(form.TestShowingAdvancedActions && form.TestHasFreshOverwriteAction, lang + " Advanced view missing FreshOverwrite");
+                        if (form.Height >= 796)
+                            Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario C Advanced 3-row overflowed vertically!");
+                        SaveSnap(form, snapDir, lang + "_p1_advanced");
 
                         form.TestSelectAction(SetupAction.FreshOverwrite);
                         form.TestClickNext();

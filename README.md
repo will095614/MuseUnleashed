@@ -23,13 +23,13 @@ This project grew out of the older [MuseForWindows](https://github.com/will09561
 | Area | Previous `MuseForWindows` (guide-first) | `MuseUnleashed` (installer & Companion App) |
 |---|---|---|
 | **Best for** | People who like reading docs and running every PowerShell command themselves with Muse walking them through | Everyday users who want a guided app that installs, checks, pairs, and repairs cleanly in minutes |
-| **How you install** | No `.exe` installer — download/clone the repo and follow 10 manual steps guided by Muse (~20–30 minutes) | Run **`MuseUnleashed-Setup.exe`** (English & Traditional Chinese wizard; checks official digital signatures before installing missing Python or Tailscale). Source-only backup script `scripts/install-fallback.bat` is also included |
+| **How you install** | No `.exe` installer — download/clone the repo and follow 10 manual steps guided by Muse (~20–30 minutes) | Run **`MuseUnleashed-Setup.exe`** (English, Traditional Chinese & Simplified Chinese chosen on the welcome screen; checks official digital signatures before installing missing Python or Tailscale). Source-only backup script `scripts/install-fallback.bat` is also included |
 | **If setup stops midway** | Note which step failed and ask Muse to help fix and re-run that PowerShell command | Saves your progress automatically after each step (no passwords stored). Re-opening Setup detects the pause and lets you **Resume** right where you stopped — even jumping straight back to pairing — or **Change settings & reinstall from scratch** |
 | **Web / mobile / desktop Muse** | Connects cloud Muse over Tailscale (no dependency on the desktop app) | Official Meta Muse Windows app is explicitly **optional** — web and mobile Muse work completely without taking extra `C:` drive space, and the desktop app coexists smoothly if installed |
 | **Connecting your PC to Muse** | Manual password/file handoff following the chat guide | Built-in **one-time PC-approved pairing**: paste a password-free message into Muse, match the 6-character code on both screens, and click **Approve & Connect Once** (includes **Refresh Code**, auto-close after one delivery, and file-attachment fallback) |
 | **Daily system tray tool** | Compact system tray icon with right-click menu plus a separate browser tutorial | Fixed-size 5-tab **MuseUnleashed Companion App** (Overview, Check & Repair, Connect / Re-pair, Searchable Masked Logs, Guide & About). Closing the window hides it to the tray without stopping your connection |
 | **Health checks & repair** | Run `scripts/check-all.ps1` or ask Muse to follow the `fix-bridge` skill | Built-in **Check & Repair** tab with visual 6-segment results, one-click local repair, safe idle-kernel cleanup, and secret-free diagnostic copy (`fix-bridge` is retired into the app) |
-| **Updating & changing settings** | Paste the repo link in chat and run `update-all` | Re-run `MuseUnleashed-Setup.exe` anytime to **Update**, **Repair**, **Connect / Re-pair**, **Switch Mode**, **Reset Password**, **Reinstall from scratch**, or **Uninstall** (with external backup and automatic rollback if an update fails) |
+| **Updating & changing settings** | Paste the repo link in chat and run `update-all` | Re-run `MuseUnleashed-Setup.exe` anytime — it runs an automatic read-only health check, highlights the **(Recommended)** choice, and keeps 4 simple main actions (**Update or Repair**, **Connect / Re-pair**, **Switch Mode**, **Uninstall**) plus **Advanced options** (**Reset Password**, **Reinstall from scratch**, **Optional Google add-ons**) |
 | **Password & settings isolation** | Uses your setup password file; older layouts could share `~/.jupyter` settings | Automatically generates a locked 36-character random password stored with strict NTFS permissions outside your workspace, isolates Jupyter settings inside `MuseBridge\JupyterConfig` (never touches `~/.jupyter`), and keeps your existing password during updates and repairs |
 | **Standard (Sandbox) vs. Full mode** | Both Full (admin) and Sandbox (non-admin) supported; neither is a full OS jail since code runs as your Windows user | Same honest boundary, plus explicit mode choice on first run (never pre-selected), `SandboxContentsManager` blocking symlink/NTFS-junction escapes, and full permission cleanup whenever you switch modes |
 | **Optional Google tools** | `agy`, web Gemini, and AI Studio are woven into the main README, docs, and skills | Separated into an **Optional Google Pack** — the core Windows bridge has zero Google dependency, and Muse asks **once** after pairing whether you want any optional channels |
@@ -54,7 +54,7 @@ This project grew out of the older [MuseForWindows](https://github.com/will09561
 
 ## Getting started (3 simple steps)
 
-Already installed? Run `MuseUnleashed-Setup.exe` anytime to **Update**, **Repair**, **Connect / Re-pair with Muse**, **Switch Mode**, **Reset Password**, or **Uninstall**.
+Already installed? Run `MuseUnleashed-Setup.exe` anytime — it checks your setup automatically, marks the **(Recommended)** option, and shows 4 simple choices (**Update or Repair**, **Connect / Re-pair with Muse**, **Switch Mode**, **Uninstall**) plus **Advanced options** (**Reset Password**, **Reinstall from scratch**, **Optional Google add-ons**).
 
 > **Run Setup at your Windows PC:** Pairing finishes in Muse on desktop, web, or phone, while `MuseUnleashed-Setup.exe` itself runs on your Windows PC.
 
@@ -67,7 +67,7 @@ Already installed? Run `MuseUnleashed-Setup.exe` anytime to **Update**, **Repair
 
 ### Step 2: Follow the Setup Wizard & Connect Your Muse
 
-1. Open **`MuseUnleashed-Setup.exe`** on your Windows PC (switch between **English** and **Traditional Chinese** in the top-right corner anytime).
+1. Open **`MuseUnleashed-Setup.exe`** on your Windows PC and pick **English**, **Traditional Chinese**, or **Simplified Chinese** on the welcome screen.
 2. Review the welcome summary and click **Continue**.
 3. Pick **Standard Mode** (recommended for everyday use, non-admin) or **Full Mode** (administrator access on your own personal PC) and confirm your install folder (`C:\MuseUnleashed` for Full, `%USERPROFILE%\MuseUnleashed` for Standard; older `MuseForWindows` installs upgrade in place automatically).
 4. Setup automatically prepares Python and Tailscale if missing (checking official publisher signatures first), creates an isolated workspace and a locked 36-character random password, applies private firewall rules, installs the Tray Companion App, and verifies the connection.

@@ -1,4 +1,4 @@
-﻿// UiStrings.cs - Dedicated bilingual UI localization table (English / Traditional Chinese)
+﻿// UiStrings.cs - Dedicated trilingual UI localization table (English / Traditional Chinese / Simplified Chinese)
 // for MuseUnleashed-Setup.exe. Keep all copy warm, clear, and user-facing (non-developer).
 // Keep all code comments and identifiers in English.
 
@@ -24,6 +24,11 @@ namespace MuseUnleashedSetup
                         name.StartsWith("zh-MO", StringComparison.OrdinalIgnoreCase) ||
                         name.StartsWith("zh-Hant", StringComparison.OrdinalIgnoreCase))
                         return "zh-TW";
+                    if (name.StartsWith("zh-CN", StringComparison.OrdinalIgnoreCase) ||
+                        name.StartsWith("zh-SG", StringComparison.OrdinalIgnoreCase) ||
+                        name.StartsWith("zh-Hans", StringComparison.OrdinalIgnoreCase) ||
+                        name.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+                        return "zh-CN";
                 }
             }
             catch { }
@@ -32,17 +37,44 @@ namespace MuseUnleashedSetup
 
         public static void SetLanguage(string lang)
         {
-            if (!string.IsNullOrEmpty(lang) &&
-                (lang.Equals("zh-TW", StringComparison.OrdinalIgnoreCase) ||
-                 lang.Equals("zh-Hant", StringComparison.OrdinalIgnoreCase)))
-                CurrentLang = "zh-TW";
-            else
-                CurrentLang = "en";
+            if (!string.IsNullOrEmpty(lang))
+            {
+                if (lang.Equals("zh-TW", StringComparison.OrdinalIgnoreCase) ||
+                    lang.Equals("zh-Hant", StringComparison.OrdinalIgnoreCase))
+                {
+                    CurrentLang = "zh-TW";
+                    return;
+                }
+                if (lang.Equals("zh-CN", StringComparison.OrdinalIgnoreCase) ||
+                    lang.Equals("zh-Hans", StringComparison.OrdinalIgnoreCase) ||
+                    lang.Equals("zh-SG", StringComparison.OrdinalIgnoreCase))
+                {
+                    CurrentLang = "zh-CN";
+                    return;
+                }
+            }
+            CurrentLang = "en";
+        }
+
+        public static string[] AllKeys()
+        {
+            string[] keys = new string[En.Count];
+            En.Keys.CopyTo(keys, 0);
+            return keys;
+        }
+
+        public static bool HasKey(string lang, string key)
+        {
+            if (lang == "zh-TW") return ZhTw.ContainsKey(key);
+            if (lang == "zh-CN") return ZhCn.ContainsKey(key);
+            return En.ContainsKey(key);
         }
 
         public static string T(string key)
         {
-            Dictionary<string, string> dict = (CurrentLang == "zh-TW") ? ZhTw : En;
+            Dictionary<string, string> dict = En;
+            if (CurrentLang == "zh-TW") dict = ZhTw;
+            else if (CurrentLang == "zh-CN") dict = ZhCn;
             string v;
             if (dict.TryGetValue(key, out v)) return v;
             if (En.TryGetValue(key, out v)) return v;
@@ -85,6 +117,7 @@ namespace MuseUnleashedSetup
             { "StepFinish", "Done" },
             { "BadgeFull", "ADMIN" },
             { "BadgeSandbox", "RECOMMENDED" },
+            { "BadgeRecommended", "Recommended" },
             { "StatusPcPassPill", "PC Ready" },
             { "StatusCloudWaitPill", "Waiting for Muse" },
             { "StatusCloudIncomingPill", "Pairing Requested" },
@@ -180,10 +213,31 @@ namespace MuseUnleashedSetup
             { "ActUpdateDesc", "Upgrades bridge components while keeping your current mode, folder, and password." },
             { "ActRepairTitle", "Repair existing setup" },
             { "ActRepairDesc", "Checks and repairs background services, firewall rules, and environment without changing preferences." },
+            { "ActUpdateOrRepairTitle", "Update or repair" },
+            { "ActUpdateOrRepairDesc", "Upgrade to the latest version and verify or fix background services and firewall rules — keeps your mode, folder, files, and password." },
             { "ActConnectMuseTitle", "Connect / Re-pair with Muse" },
             { "ActConnectMuseDesc", "Pair Muse with this PC using your existing password — no password reset or reinstall needed." },
             { "ActSwitchModeTitle", "Switch access mode" },
-            { "ActSwitchModeDesc", "Change between Full Mode and Standard Mode while keeping your files and password." },
+            { "ActSwitchModeDesc", "Change between Full Mode and Standard Mode (and adjust port or startup) while keeping your files and password." },
+            { "BtnAdvancedOptions", "Advanced options" },
+            { "BtnBackToMainOptions", "Back to main options" },
+            { "ActionAdvancedHint", "Advanced options (some actions reset your password or overwrite settings):" },
+            { "BtnRecheckHealth", "Re-check" },
+            { "HealthChecking", "Checking your current setup and connection..." },
+            { "HealthHealthyCurrent", "Everything is healthy and already matches this Setup version. No repair needed." },
+            { "HealthHealthyUpdate", "Your connection is healthy, and a newer version is ready to install." },
+            { "HealthLegacyUpgrade", "Older MuseForWindows setup found — updating upgrades in place without moving files." },
+            { "HealthStopped", "The bridge was manually stopped earlier. Run Update or Repair (or Start Menu) to resume." },
+            { "HealthIssuesFmt", "Needs attention ({0}) — run Update or Repair to fix safely without changing your password." },
+            { "HealthCheckFailed", "Could not finish the automatic check (setup files may be incomplete). Run Update or Repair to fix." },
+            { "HealthSeg_Tailscale", "Tailscale" },
+            { "HealthSeg_Jupyter", "Jupyter" },
+            { "HealthSeg_Tray", "Background helper" },
+            { "HealthSeg_Kernels", "Tasks" },
+            { "HealthSeg_agy", "agy CLI" },
+            { "HealthSeg_HiddenWindow", "Hidden mode" },
+            { "HealthSegOkFmt", "{0}: OK" },
+            { "HealthSegFailFmt", "{0}: Needs fix" },
             { "ActRotatePasswordTitle", "Reset connection password" },
             { "ActRotatePasswordDesc", "Creates a new strong random password and immediately disconnects older cloud sessions." },
             { "ActGooglePackTitle", "Optional Google add-ons" },
@@ -365,6 +419,7 @@ namespace MuseUnleashedSetup
             { "StepFinish", "完成" },
             { "BadgeFull", "管理員" },
             { "BadgeSandbox", "日常推薦" },
+            { "BadgeRecommended", "建議" },
             { "StatusPcPassPill", "電腦已就緒" },
             { "StatusCloudWaitPill", "等待 Muse 連線" },
             { "StatusCloudIncomingPill", "收到配對請求" },
@@ -460,10 +515,31 @@ namespace MuseUnleashedSetup
             { "ActUpdateDesc", "升級核心元件，同時保留目前的存取模式、安裝資料夾與密碼。" },
             { "ActRepairTitle", "修復既有安裝" },
             { "ActRepairDesc", "重新檢查並修復背景服務、防火牆與執行環境，不更動個人偏好。" },
+            { "ActUpdateOrRepairTitle", "更新或修復" },
+            { "ActUpdateOrRepairDesc", "升級至最新版本並順便檢查修復背景服務與防火牆；保留目前的模式、資料夾、檔案與密碼。" },
             { "ActConnectMuseTitle", "連接或重新配對 Muse" },
             { "ActConnectMuseDesc", "沿用目前的連線密碼直接與 Muse 配對，無需重設密碼或重新安裝。" },
             { "ActSwitchModeTitle", "切換存取模式" },
-            { "ActSwitchModeDesc", "在完整模式與安全模式之間切換，保留既有檔案與連線密碼。" },
+            { "ActSwitchModeDesc", "在完整模式與安全模式間切換（可同時調整連接埠與開機啟動），保留檔案與密碼。" },
+            { "BtnAdvancedOptions", "進階選項" },
+            { "BtnBackToMainOptions", "返回主要選項" },
+            { "ActionAdvancedHint", "進階選項（部分操作會產生新密碼或覆蓋設定）：" },
+            { "BtnRecheckHealth", "重新檢查" },
+            { "HealthChecking", "正在自動檢查目前的安裝與連線狀態..." },
+            { "HealthHealthyCurrent", "目前連線正常，且已是這個安裝檔對應的版本，無需修復。" },
+            { "HealthHealthyUpdate", "目前連線正常，偵測到有較新版本可更新（會保留所有設定與密碼）。" },
+            { "HealthLegacyUpgrade", "偵測到舊版 MuseForWindows 安裝，選擇更新將就地升級並保留資料夾與密碼。" },
+            { "HealthStopped", "你先前手動停止了背景服務，可執行「更新或修復」或從開始功能表重新啟動。" },
+            { "HealthIssuesFmt", "偵測到異常（{0}），建議執行「更新或修復」安全修復，不會更動密碼。" },
+            { "HealthCheckFailed", "無法完成自動檢查（部分環境檔案可能缺損），建議執行「更新或修復」重建。" },
+            { "HealthSeg_Tailscale", "Tailscale" },
+            { "HealthSeg_Jupyter", "Jupyter" },
+            { "HealthSeg_Tray", "背景服務" },
+            { "HealthSeg_Kernels", "背景任務" },
+            { "HealthSeg_agy", "agy CLI" },
+            { "HealthSeg_HiddenWindow", "無干擾模式" },
+            { "HealthSegOkFmt", "{0} 正常" },
+            { "HealthSegFailFmt", "{0} 異常" },
             { "ActRotatePasswordTitle", "重設連線密碼" },
             { "ActRotatePasswordDesc", "重新產生高強度隨機密碼，並立即讓先前的雲端連線失效。" },
             { "ActGooglePackTitle", "管理選配 Google 工具" },
@@ -613,6 +689,308 @@ namespace MuseUnleashedSetup
             { "UninstallKept3", "系統 Python、Tailscale 應用程式與其他外部服務登入狀態" },
             { "UninstallKept4", "官方 Meta Muse Windows 應用程式（完全不受影響）" },
             { "UninstallExternalNote", "以下項目不會自動刪除（需要時可自行管理）：\r\n  - 雲端 Muse 工作區內的檔案\r\n  - Tailscale 帳號中的這台電腦紀錄\r\n  - 系統 Python、Tailscale 應用程式與其他外部服務登入狀態\r\n  - 官方 Meta Muse Windows 應用程式（完全不受影響）" }
+        };
+
+        static readonly Dictionary<string, string> ZhCn = new Dictionary<string, string>
+        {
+            { "WindowTitle", "MuseUnleashed 安装向导" },
+            { "BrandName", "MuseUnleashed" },
+            { "LangToggle", "English" },
+            { "BtnBack", "上一步" },
+            { "BtnNext", "继续" },
+            { "BtnStart", "开始安装" },
+            { "BtnSave", "保存设置" },
+            { "BtnUninstall", "卸载" },
+            { "BtnCancel", "取消" },
+            { "BtnClose", "关闭" },
+            { "BtnApprove", "批准并连接" },
+            { "BtnReject", "拒绝连接" },
+            { "BtnCopyTrigger", "复制配对消息" },
+            { "BtnRefreshPairing", "刷新配对码" },
+            { "BtnFallbackFile", "打开密码文件夹" },
+            { "BtnOpenLogFolder", "打开日志文件夹" },
+            { "BtnBrowse", "浏览..." },
+            { "BtnShowLog", "显示技术日志" },
+            { "BtnHideLog", "隐藏技术日志" },
+            { "LogSectionTitle", "技术日志" },
+
+            { "StepWelcome", "欢迎" },
+            { "StepConfigure", "设置" },
+            { "StepInstall", "安装" },
+            { "StepHandoff", "连接" },
+            { "StepFinish", "完成" },
+            { "BadgeFull", "管理员" },
+            { "BadgeSandbox", "日常推荐" },
+            { "BadgeRecommended", "建议" },
+            { "StatusPcPassPill", "电脑已就绪" },
+            { "StatusCloudWaitPill", "等待 Muse 连接" },
+            { "StatusCloudIncomingPill", "收到配对请求" },
+            { "StatusCloudApprovedPill", "已批准 — 等待 Muse 领取" },
+            { "StatusCloudDonePill", "已连接至 Muse" },
+            { "StatusCloudRejectedPill", "已拒绝配对" },
+            { "StatusCloudUnavailablePill", "无法直接配对" },
+
+            { "ConsentTitle", "欢迎使用 MuseUnleashed" },
+            { "ConsentLead", "通过你专属的加密连接，将 Windows 电脑安全连接到 Muse 工作区，让 Muse 在后台协助处理本地文件与日常任务。" },
+            { "ConsentRepoTitle", "小提示：先将此链接发给 Muse" },
+            { "ConsentRepoDesc", "建议先将下方链接粘贴到 Muse 聊天室，让 Muse 预先准备好，等本地设置完成后即可顺畅配对。" },
+            { "BtnCopyUrl", "复制链接" },
+            { "RepoUrlCopied", "已复制链接！" },
+            { "ConsentNoticeTitle", "独立社区扩展项目说明" },
+            { "ConsentNoticeBody", "MuseUnleashed 是独立的社区扩展项目，与 Meta Platforms, Inc. 无任何隶属、背书或赞助关系。它与官方 Meta Muse Windows 应用和平共存、不会取代官方版本，也不会削弱、覆盖或关闭 Muse 自身的安全检查。" },
+            { "ConsentWhatTitle", "本次安装会为你完成" },
+            { "ConsentFeat1Title", "单一专属文件夹（约 900 MB）" },
+            { "ConsentFeat1Desc", "所有桥接文件集中于一个文件夹，不改动你的个人既有设置。" },
+            { "ConsentFeat2Title", "验证数字签名的官方组件" },
+            { "ConsentFeat2Desc", "仅在缺少时下载官方 Python 或 Tailscale，安装前均先验证发布者签名。" },
+            { "ConsentFeat3Title", "专属加密与防火墙防护" },
+            { "ConsentFeat3Desc", "自动生成高强度随机密码与防火墙规则，仅允许你的加密连接访问。" },
+            { "ConsentFeat4Title", "零遥测且可随时完整移除" },
+            { "ConsentFeat4Desc", "不回传任何遥测数据；随时重跑安装向导即可更新、修复、切换模式或卸载。" },
+            { "ConsentCheckTitle", "电脑环境检查" },
+            { "ConsentBody",
+                "让你的 Windows 电脑通过专属加密连接安全连接到 Muse，在后台协助处理本地文件与日常任务。\r\n\r\n" +
+                "重要说明：MuseUnleashed 是独立的社区扩展项目，与 Meta Platforms, Inc. 无任何隶属、背书或赞助关系。它与官方 Meta Muse Windows 应用和平共存、不会取代官方版本，也不会削弱、覆盖或关闭 Muse 自身的安全检查。\r\n\r\n" +
+                "本次安装会进行的设置：\r\n" +
+                "  - 所有文件集中放在单一专属文件夹内（约需 900 MB 磁盘空间）。\r\n" +
+                "  - 仅在缺少时下载官方 Python 或 Tailscale，安装前会验证发布者数字签名。\r\n" +
+                "  - 自动建立高强度随机密码与本地防火墙保护，只允许你的加密连接访问。\r\n" +
+                "  - 不影响个人既有设置、零遥测回传；随时重跑安装向导即可完整移除。\r\n\r\n" +
+                "电脑环境检查：" },
+            { "PreflightOsOk", "符合 Windows 64 位系统要求。" },
+            { "PreflightAdminOk", "已取得安装所需的一次性管理员权限。" },
+            { "PreflightDiskOk", "磁盘空间充足（当前可用 {0:0.0} GB）。" },
+            { "PreflightOfficialYes", "已检测到官方 Meta Muse 应用（可和平共存）。" },
+            { "PreflightOfficialNo", "未检测到官方 Meta Muse 桌面版（可选，网页版与手机版同样能完成配对）。" },
+            { "PreflightExisting", "检测到此前已安装于 {0}。" },
+            { "PreflightExistingLegacy", "检测到旧版安装于 {0}（将就地升级，不会移动你的文件）。" },
+            { "PreflightInterruptedTitle", "检测到上次尚未完成的设置进度。" },
+            { "PreflightInterruptedBody", "点击「继续」即可接续完成上次步骤，或重新更改设置从头安装。" },
+            { "PreflightBlocked", "继续之前请先排除以下问题：" },
+            { "PreflightReady", "一切准备就绪，点击「继续」即可开始。" },
+            { "AlreadyRunning", "MuseUnleashed 安装向导或修复窗口已经在运行中。" },
+
+            { "RecoveryTitle", "接续上次设置" },
+            { "RecoveryStagePillFmt", "上次操作：{0}" },
+            { "RecoveryProgressPillFmt", "已完成：{0} 项" },
+            { "RecoveryHandoffPill", "等待与 Muse 配对" },
+            { "RecoveryPromptHandoff", "电脑端安装其实已经完成，只差最后的 Muse 配对步骤！你可以直接接着完成配对，或是重新更改设置从头覆盖安装。" },
+            { "RecoveryPromptInstalling", "上次安装在完成前中断了，进度已安全保留。你可以直接接续未完成的步骤，或是重新更改设置从头覆盖安装。" },
+            { "RecoveryPromptFailed", "上次设置遇到问题并已暂停，已安全保存进度。你可以直接接续重试，或是重新更改设置从头覆盖安装。" },
+            { "RecoveryPromptUninstalling", "上次卸载尚未完成。你可以继续清理剩余项目，或是选择从头重新安装。" },
+            { "RecoveryLastErrorHintFmt", "上次提示：{0}" },
+            { "ActResumeTitle", "接续上次进度完成设置（推荐）" },
+            { "ActResumeDescHandoff", "沿用刚完成的本地安装与既有密码，直接回到「连接你的 Muse」完成配对。" },
+            { "ActResumeDescInstalling", "保留已验证完成的步骤，按原本的文件夹、模式与端口接续完成剩余项目。" },
+            { "ActResumeDescUninstalling", "继续移除剩余的开机自启、防火墙规则与已勾选的本地文件。" },
+            { "ActFreshOverwriteTitle", "更改设置并从头重新安装（覆盖）" },
+            { "ActFreshOverwriteDesc", "重新选择模式、文件夹或端口并覆盖先前设置；会生成新密码并重新配对，工作文件夹内的个人文件会保留。" },
+            { "ActFreshOverwriteShortDesc", "重选模式、文件夹或端口，覆盖设置并生成新密码。" },
+            { "ActAbortUninstallTitle", "放弃设置并完整移除" },
+            { "ActAbortUninstallDesc", "不再接续安装，清理此前建立的开机自启、防火墙规则与本地程序文件。" },
+            { "BtnShowAllActions", "显示全部管理选项" },
+            { "BtnBackToRecovery", "返回接续选项" },
+            { "ActionName_FreshInstall", "全新安装" },
+            { "ActionName_FreshOverwrite", "从头覆盖安装" },
+            { "ActionName_Update", "更新" },
+            { "ActionName_Repair", "修复" },
+            { "ActionName_SwitchMode", "切换模式" },
+            { "ActionName_RotatePassword", "重置密码" },
+            { "ActionName_ManageGooglePack", "可选工具" },
+            { "ActionName_Uninstall", "卸载" },
+
+            { "ActionTitle", "管理既有安装" },
+            { "ActionIntro", "检测到现有安装位置：{0}\r\n当前模式：{1}   |   旧版升级：{2}\r\n请选择要执行的操作（默认保留原有设置、文件与密码）：" },
+            { "ActionLocationLabel", "安装位置：{0}" },
+            { "ActionModeLabel", "当前模式：{0}" },
+            { "ActionLegacyBadge", "可就地升级" },
+            { "ActionPrompt", "请选择要执行的操作（默认保留你的文件、偏好设置与密码）：" },
+            { "ModeNameFull", "完整模式" },
+            { "ModeNameSandbox", "安全模式" },
+            { "ActUpdate", "更新 — 升级至最新版本（保留当前模式、文件夹与密码）" },
+            { "ActRepair", "修复 — 检查并修复问题，不改变你的偏好设置" },
+            { "ActSwitchMode", "切换模式 — 在完整模式与安全模式间切换（保留文件与密码）" },
+            { "ActRotatePassword", "重置连接密码 — 创建新的高强度密码并让旧连接立即失效" },
+            { "ActGooglePack", "可选 Google 工具 — 开关或调整可选频道" },
+            { "ActUninstall", "卸载 — 移除开机自启、防火墙保护，并可选择清除本地文件" },
+            { "ActUpdateTitle", "更新至最新版本" },
+            { "ActUpdateDesc", "升级核心组件，同时保留当前的访问模式、安装文件夹与密码。" },
+            { "ActRepairTitle", "修复既有安装" },
+            { "ActRepairDesc", "重新检查并修复后台服务、防火墙与运行环境，不更改个人偏好。" },
+            { "ActUpdateOrRepairTitle", "更新或修复" },
+            { "ActUpdateOrRepairDesc", "升级到最新版本并顺便检查修复后台服务与防火墙；保留当前的模式、文件夹、文件与密码。" },
+            { "ActConnectMuseTitle", "连接或重新配对 Muse" },
+            { "ActConnectMuseDesc", "沿用当前的连接密码直接与 Muse 配对，无需重置密码或重新安装。" },
+            { "ActSwitchModeTitle", "切换访问模式" },
+            { "ActSwitchModeDesc", "在完整模式与安全模式间切换（可同时调整端口与开机启动），保留文件与密码。" },
+            { "BtnAdvancedOptions", "高级选项" },
+            { "BtnBackToMainOptions", "返回主要选项" },
+            { "ActionAdvancedHint", "高级选项（部分操作会生成新密码或覆盖设置）：" },
+            { "BtnRecheckHealth", "重新检查" },
+            { "HealthChecking", "正在自动检查当前的安装与连接状态..." },
+            { "HealthHealthyCurrent", "当前连接正常，且已是此安装程序对应的版本，无需修复。" },
+            { "HealthHealthyUpdate", "当前连接正常，检测到有较新版本可更新（会保留所有设置与密码）。" },
+            { "HealthLegacyUpgrade", "检测到旧版 MuseForWindows 安装，选择更新将就地升级并保留文件夹与密码。" },
+            { "HealthStopped", "你此前手动停止了后台服务，可执行「更新或修复」或从开始菜单重新启动。" },
+            { "HealthIssuesFmt", "检测到异常（{0}），建议执行「更新或修复」安全修复，不会更改密码。" },
+            { "HealthCheckFailed", "无法完成自动检查（部分环境文件可能缺失），建议执行「更新或修复」重建。" },
+            { "HealthSeg_Tailscale", "Tailscale" },
+            { "HealthSeg_Jupyter", "Jupyter" },
+            { "HealthSeg_Tray", "后台服务" },
+            { "HealthSeg_Kernels", "后台任务" },
+            { "HealthSeg_agy", "agy CLI" },
+            { "HealthSeg_HiddenWindow", "无干扰模式" },
+            { "HealthSegOkFmt", "{0} 正常" },
+            { "HealthSegFailFmt", "{0} 异常" },
+            { "ActRotatePasswordTitle", "重置连接密码" },
+            { "ActRotatePasswordDesc", "重新生成高强度随机密码，并立即让先前的云端连接失效。" },
+            { "ActGooglePackTitle", "管理可选 Google 工具" },
+            { "ActGooglePackDesc", "开启或关闭可选频道，完全不影响核心电脑连接功能。" },
+            { "ActUninstallTitle", "卸载 MuseUnleashed" },
+            { "ActUninstallDesc", "移除开机自启、防火墙规则与快捷方式，并可选择清除本地文件。" },
+            { "LegacyYes", "是" },
+            { "LegacyNo", "否" },
+
+            { "ModeTitle", "选择访问模式与文件夹" },
+            { "ModePrompt", "请选择要授权给 Muse 的电脑访问权限：" },
+            { "ModeSettingsTitle", "文件夹与连接设置" },
+            { "ModeFullTitle", "完整模式（系统管理员权限）" },
+            { "ModeFullDesc", "允许 Muse 以系统管理员权限协助管理电脑工具与安装软件。仅建议在你自己的个人电脑上使用。" },
+            { "ModeSandboxTitle", "安全模式（普通权限，日常推荐）" },
+            { "ModeSandboxDesc", "以普通非管理员权限运行，并将远程文件浏览限制在你指定的工作文件夹。提醒：这不是完全隔离，运行的程序仍使用你当前登录的 Windows 账号权限。" },
+            { "LabelInstallPath", "安装位置：" },
+            { "LabelSandboxPath", "工作文件夹：" },
+            { "LabelPort", "连接端口：" },
+            { "LabelSkipBoot", "登录 Windows 后才启动（不要在登录画面后台待命）" },
+            { "ModeMustChoose", "请先选择「完整模式」或「安全模式」后再继续。" },
+            { "InvalidPort", "请输入 1024 到 65535 之间的端口号。" },
+            { "ConfirmRotatePw", "重置连接密码会让现有云端连接立即失效。\r\n完成后，下一个画面会引导你重新与 Muse 配对。\r\n\r\n确定继续吗？" },
+            { "ConfirmFreshOverwrite", "从头重新安装会按你当前的设置覆盖先前的桥接设置，并生成新的高强度密码（完成后需于下一步重新配对 Muse）。\r\n工作文件夹内的个人文件会保持不动。\r\n\r\n确定继续吗？" },
+            { "ConfirmSkipHandoff", "Muse 配对尚未完成。\r\n若现在先离开，之后随时重新打开安装向导就能直接接续配对，无需重新安装。\r\n\r\n仍要先继续到完成画面吗？" },
+            { "ConfirmUninstall", "确定要移除 MuseUnleashed 的开机自启、防火墙保护与所勾选的本地文件吗？" },
+            { "ConfirmBusyKernels", "当前检测到有 {0} 个任务正在运行中。\r\n继续执行会短暂中断连接并停止这些任务。\r\n\r\n仍要继续吗？" },
+            { "ConfirmLegacySeed", "检测到此前留下的后台工具仍在运行（{0}）。\r\n安装向导不会强制关闭它，若不先停止或更换端口，可能会与端口 8888 冲突。\r\n\r\n仍要继续吗？" },
+            { "ConfirmCloseRunning", "安装向导仍在设置你的电脑，现在关闭会自动保留当前进度，下次打开可选择接续完成或从头重新安装。\r\n\r\n确定要关闭吗？" },
+
+            { "ProgressTitle", "正在设置你的电脑" },
+            { "ProgressRunning", "正在逐项安装并检查连接状态..." },
+            { "ProgressPcPass", "电脑已准备就绪！点击「继续」连接到 Muse。" },
+            { "ProgressPcPassDone", "所有步骤均已完成！点击「继续」查看摘要。" },
+            { "ProgressPcFail", "安装过程中遇到问题并已停止。" },
+            { "ProgressStepFmt", "步骤 {0} / {1}（{2}%）" },
+            { "ProgressDoneFmt", "全部完成（100%）" },
+            { "ProgressFailFmt", "已停止（完成 {0} / {1}）" },
+            { "BtnCopyError", "复制错误信息" },
+            { "ErrorCopied", "已复制错误信息与日志到剪贴板。" },
+
+            { "ColStatus", "状态" },
+            { "ColStep", "项目" },
+            { "ColDetail", "说明" },
+            { "StatusRun", "进行中" },
+            { "StatusPass", "完成" },
+            { "StatusFail", "失败" },
+            { "StatusSkip", "跳过" },
+
+            { "StepLabel_preflight", "检查安装文件夹" },
+            { "StepLabel_payload", "准备安装文件" },
+            { "StepLabel_python", "准备 Python 环境" },
+            { "StepLabel_tailscale", "检查加密连接" },
+            { "StepLabel_venv_jupyter", "建立独立运行环境" },
+            { "StepLabel_password", "创建高强度连接密码" },
+            { "StepLabel_tray_and_acl", "安装常驻助手与权限" },
+            { "StepLabel_firewall", "设置本地防火墙保护" },
+            { "StepLabel_scheduled_tasks", "设置开机自动启动" },
+            { "StepLabel_verify_bridge", "启动并验证电脑连接" },
+            { "StepLabel_cloud_handoff", "连接你的 Muse" },
+            { "StepLabel_uninst_tasks", "移除开机自动启动" },
+            { "StepLabel_uninst_procs", "停止后台助手" },
+            { "StepLabel_uninst_fw", "移除防火墙规则" },
+            { "StepLabel_uninst_data", "清理本地文件" },
+            { "StepLabel_uninstall", "卸载" },
+            { "StepLabel_google_pack", "保存可选工具设置" },
+
+            { "HandoffTitle", "连接你的 Muse" },
+            { "HandoffIntro", "你的电脑已安全就绪，等待配对中。\r\n\r\n1. 复制下方配对消息（不含密码），粘贴到 Muse 聊天室（桌面版、网页版或手机版均可）。\r\n2. Muse 连上后，这里与聊天室会出现同一组 6 位核对码。\r\n3. 确认两边完全一致，按下「批准并连接」即可一次性完成配对。" },
+            { "HandoffStep1", "复制下方配对消息（不含密码），粘贴到 Muse 聊天室（桌面版、网页版或手机版均可）。" },
+            { "HandoffStep2", "Muse 连上后，这里与聊天室会出现同一组 6 位核对码。" },
+            { "HandoffStep3", "确认两边核对码完全一致，按下「批准并连接」即可一次性完成配对。" },
+            { "HandoffWaiting", "正在等待 Muse 通过你的加密网络连接..." },
+            { "HandoffCodeLabel", "6 位核对码" },
+            { "HandoffIncoming", "收到配对请求\r\n核对码：{0}\r\n电脑名称：{1}   |   模式：{2}\r\n请先确认两边核对码相同，再按下「批准并连接」。" },
+            { "HandoffIncomingMeta", "电脑名称：{0}   |   模式：{1}   |   来源：{2}\r\n请先确认两边核对码完全一致，再按下「批准并连接」。" },
+            { "HandoffApproved", "你已批准配对！正在等待 Muse 领取一次密码并完成连接（通常需几秒钟）。\r\n请先保留此窗口直到变成绿灯。若 Muse 那边已超时或中断，请点击「刷新配对码」重新配对。" },
+            { "HandoffDone", "连接完成！密码已安全传递一次，临时配对端口也已自动关闭，现在可以点击「继续」。" },
+            { "HandoffRejected", "已取消本次配对。点击「刷新配对码」可立刻开始新一轮配对，或改用密码文件手动连接。" },
+            { "HandoffRefreshed", "已生成新的配对消息。" },
+            { "HandoffUnavailable", "当前无法启用直接配对。请使用上方「打开密码文件夹」手动连接，或返回选择「重置连接密码」。" },
+            { "HandoffFallbackNote", "若无法直接配对，请点「打开密码文件夹」，直接将 jupyter-password.txt 以附件上传给 Muse（切勿把密码贴成文字消息）。" },
+            { "HandoffNoIpFallback", "当前无法启用直接配对，请改用下方「打开密码文件夹」手动连接。" },
+            { "HandoffMissingPasswordFile", "这台电脑的本地密码文件此前已被移除，无法沿用旧密码直接配对。若需要重新配对，请返回选择「重置连接密码」。" },
+            { "HandoffStartErrFallback", "无法启动直接配对（{0}），请改用下方「打开密码文件夹」手动连接。" },
+            { "HandoffCopied", "已复制配对消息到剪贴板。" },
+
+            { "FinishTitle", "设置完成" },
+            { "FinishHeadingSuccess", "你的电脑已准备好连接 Muse" },
+            { "FinishHeadingOverwrite", "已重新完成电脑设置，准备好连接 Muse" },
+            { "FinishHeadingUpdated", "MuseUnleashed 已更新完成" },
+            { "FinishHeadingRepaired", "安装与连接已修复完成" },
+            { "FinishHeadingSwitched", "访问模式已切换完成" },
+            { "FinishHeadingPaired", "已连接至 Muse" },
+            { "FinishHeadingUninst", "已卸载 MuseUnleashed" },
+            { "FinishHeadingGoogle", "可选工具偏好已保存" },
+            { "FinishHeadingFail", "设置未能完成" },
+            { "FinishPcLabel", "本地电脑" },
+            { "FinishCloudLabel", "云端连接" },
+            { "FinishPcPillFmt", "本地电脑：{0}" },
+            { "FinishCloudPillFmt", "云端连接：{0}" },
+            { "FinishPcReady", "已就绪" },
+            { "FinishPcFailed", "需要处理" },
+            { "FinishCloudConnected", "已连接" },
+            { "FinishCloudPreserved", "已保留既有连接" },
+            { "FinishCloudPending", "请于 Muse 聊天室完成" },
+            { "FinishCloudNa", "无需变更" },
+            { "FinishNextTitle", "接下来在 Muse 聊天室中" },
+            { "FinishNextStep1", "Muse 会确认连接正常，并协助关闭 Tailscale 的 180 天密钥过期提醒，让电脑保持随时可连。" },
+            { "FinishNextStep2", "配对成功后，Muse 会问一次是否要启用可选的 Google 工具；不需要可直接跳过。" },
+            { "FinishNextUpdate1", "电脑端已完成更新，并保留原本的 Muse 连接与密码。若也想同步更新云端文件，请在 Muse 聊天室请 Muse 进行更新。" },
+            { "FinishNextRepair1", "电脑端桥接已修复完成，并保留原本的 Muse 连接与密码，现在就能继续使用 Muse。" },
+            { "FinishNextSwitch1", "访问模式已切换完成，并保留你的工作文件夹与既有密码。回到 Muse 聊天室即可应用更新后的模式。" },
+            { "FinishNextPreserved2", "如果需要连接新的 Muse 工作区或重新配对这台电脑，可点下方「连接或重新配对 Muse」，无需重置密码。" },
+            { "BtnRepairWithMuse", "连接或重新配对 Muse" },
+            { "FinishNextUninst", "开机自启、后台助手、防火墙规则与开始菜单快捷方式均已移除。官方 Meta Muse 应用完全不受影响。" },
+            { "FinishNextGoogle", "回到 Muse 聊天室告诉 Muse 同步你的可选工具设置即可生效。" },
+            { "FinishLogsTitle", "安装日志文件（需要协助排查时使用）" },
+            { "FinishLogLabel", "日志文件：" },
+            { "FinishReportLabel", "报告文件：" },
+            { "FinishPasswordNoteLabel", "密码提醒" },
+            { "FinishPasswordNoteLegacyShort", "已保留你此前的旧版密码（未满 32 字符），现有云端连接不受影响。随时可重跑安装向导并选择「重置连接密码」升级为 36 字符高强度密码。" },
+            { "FinishPasswordNoteNoPlaintext", "已保留你此前的密码哈希设置（本地明文密码文件已移除），现有云端连接不受影响。随时可重跑安装向导并选择「重置连接密码」生成新密码。" },
+            { "FinishBody",
+                "本地电脑设置：{0}\r\n云端 Muse 连接：{1}\r\n\r\n接下来在 Muse 聊天室中：\r\n" +
+                "1. Muse 会确认连接正常，并协助关闭 Tailscale 的 180 天密钥过期提醒，让电脑保持随时可连。\r\n" +
+                "2. 配对成功后，Muse 会问一次是否要启用可选的 Google 工具；不需要可直接跳过。\r\n\r\n" +
+                "安装日志文件（需要协助排查时使用）：\r\n  日志文件：{2}\r\n  报告文件：{3}" },
+
+            { "GooglePackTitle", "可选 Google 工具" },
+            { "GooglePackIntro", "勾选想启用的可选 Google 工具。不启用完全不影响核心电脑连接功能。保存后，请在聊天室告诉 Muse 同步你的设置。" },
+            { "GooglePackEnable", "启用可选 Google 工具" },
+            { "GooglePackSaved", "已保存你的偏好设置。" },
+            { "GpAgyDesc", "在本地电脑通过 Antigravity CLI 执行代码协助任务" },
+            { "GpGeminiWebDesc", "在云端浏览器使用 Web Gemini 处理问答与图片理解" },
+            { "GpAiStudioDesc", "在云端浏览器使用 AI Studio Playground 进行纯文字对话" },
+
+            { "UninstallTitle", "卸载 MuseUnleashed" },
+            { "UninstallIntro", "卸载会移除开机自启、停止后台助手、清除防火墙规则并删除开始菜单快捷方式。" },
+            { "UninstallCleanupTitle", "可选择额外移除的本地数据" },
+            { "UninstallKeptTitle", "以下项目不会自动删除（需要时可自行管理）" },
+            { "UninstallRemoveRuntime", "移除程序文件与专属运行环境" },
+            { "UninstallRemoveWorkspace", "删除工作文件夹内的个人文件（默认不勾选）" },
+            { "UninstallRemoveBackups", "删除备份文件夹（默认不勾选）" },
+            { "UninstallKept1", "云端 Muse 工作区内的文件" },
+            { "UninstallKept2", "Tailscale 账号中的这台电脑记录" },
+            { "UninstallKept3", "系统 Python、Tailscale 应用与其他外部服务登录状态" },
+            { "UninstallKept4", "官方 Meta Muse Windows 应用（完全不受影响）" },
+            { "UninstallExternalNote", "以下项目不会自动删除（需要时可自行管理）：\r\n  - 云端 Muse 工作区内的文件\r\n  - Tailscale 账号中的这台电脑记录\r\n  - 系统 Python、Tailscale 应用与其他外部服务登录状态\r\n  - 官方 Meta Muse Windows 应用（完全不受影响）" }
         };
     }
 }
