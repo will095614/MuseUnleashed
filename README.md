@@ -67,7 +67,7 @@ After pairing succeeds, Muse asks **once** in chat whether you want any optional
 
 MuseUnleashed continues [MuseForWindows](https://github.com/will095614/MuseForWindows), the older project where you run every setup step yourself.
 
-![MuseForWindows and MuseUnleashed compared](docs/images/comparison.png)
+![The older MuseForWindows and MuseUnleashed compared](docs/images/comparison.png)
 
 | | MuseForWindows (older) | MuseUnleashed |
 |---|---|---|
