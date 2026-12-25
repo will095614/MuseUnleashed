@@ -600,22 +600,22 @@ def check_powershell_syntax(root, files, record):
     if platform.system() != "Windows":
         record("PowerShell syntax", "SKIP", "non-Windows host (%s)" % platform.system())
         return
-    errs = []
-    for f in ps_files:
-        abs_path = os.path.join(root, f).replace("'", "''")
-        cmd = (
-            "$errs = $null; "
-            "$null = [System.Management.Automation.Language.Parser]::ParseFile('%s', [ref]$null, [ref]$errs); "
-            "if ($errs -and $errs.Count -gt 0) { $errs | ForEach-Object { $_.Message }; exit 1 }"
-            % abs_path
-        )
-        res = _run_headless(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", cmd],
-            cwd=root, text=True, capture_output=True,
-        )
-        if res.returncode != 0:
-            msg = (res.stdout or res.stderr or "parse error").strip().replace("\n", " | ")
-            errs.append("%s: %s" % (f, msg))
+    # One PowerShell for all files, because starting it takes far longer than reading them.
+    cmd = (
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "$files = ConvertFrom-Json $env:MUSE_PS_FILES; "  # Windows PowerShell only splits an array that has a name.
+        "foreach ($f in $files) { $errs = $null; "
+        "$null = [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$errs); "
+        "foreach ($e in @($errs)) { if ($e) { '{0}:{1} {2}' -f $f, $e.Extent.StartLineNumber, $e.Message } } }"
+    )
+    env = dict(os.environ, MUSE_PS_FILES=json.dumps([os.path.join(root, f) for f in ps_files]))
+    res = _run_headless(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", cmd],
+        cwd=root, env=env, text=True, encoding="utf-8", errors="replace", capture_output=True,
+    )
+    errs = [ln.strip().replace(root + os.sep, "") for ln in (res.stdout or "").splitlines() if ln.strip()]
+    if res.returncode != 0 or (res.stderr or "").strip():
+        errs.append("could not check: %s" % ((res.stderr or "").strip()[:300] or "exit %d" % res.returncode))
     if errs:
         record("PowerShell syntax", "FAIL", "; ".join(errs))
     else:

@@ -24,9 +24,10 @@ by MuseUnleashed-Setup.exe and Tray Fix bridge. Only the standard library plus
 ``jupyter/driver.py`` are required.
 """
 import argparse
+import concurrent.futures
 import csv
 import ctypes
-import datetime
+import html
 import io
 import json
 import os
@@ -36,6 +37,7 @@ import shutil
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 SUPPORTED_SETTINGS_SCHEMAS = (1, 2)
@@ -47,6 +49,14 @@ def _run_headless(*args, **kwargs):
     if "input" not in kwargs:
         kwargs.setdefault("stdin", subprocess.DEVNULL)
     return subprocess.run(*args, **kwargs)
+
+
+def _output_of(*cmd, timeout=30):
+    """Run a Windows tool and return (exit code, output). Only the ASCII parts of the output matter, so
+    any text in the system language may be decoded wrongly."""
+    res = _run_headless(list(cmd), capture_output=True, timeout=timeout)
+    raw = res.stdout or b""
+    return res.returncode, raw if isinstance(raw, str) else raw.decode("latin-1")
 
 
 DEFAULT_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -375,16 +385,23 @@ def _evaluate_settings_dict(settings_obj):
     return mode, has_boot, tray_port, sandbox_dir, user_profile, problems
 
 
+def _listening_rows(netstat_output):
+    """Yield (local endpoint, pid) of every listening TCP socket in "netstat -ano" output.
+
+    Windows translates the word LISTENING, so go by the remote port instead: only a listener has 0 there.
+    """
+    for ln in (netstat_output or "").splitlines():
+        parts = ln.split()
+        if len(parts) >= 4 and parts[0].upper() == "TCP" and parts[2].endswith(":0") and parts[-1].isdigit():
+            yield parts[1], int(parts[-1])
+
+
 def _evaluate_listeners_for_ports(netstat_output, ports):
     """Inspect netstat -ano lines and flag 0.0.0.0, IPv6, or non-Tailscale bindings."""
     problems = []
     bound_addrs = []
     port_set = {int(p) for p in ports}
-    for ln in (netstat_output or "").splitlines():
-        parts = ln.strip().split()
-        if len(parts) < 5 or parts[0].upper() != "TCP" or parts[3].upper() != "LISTENING":
-            continue
-        local_ep = parts[1]
+    for local_ep, _ in _listening_rows(netstat_output):
         # Handle IPv6 [::]:8888 or IPv4 100.64.1.2:8888
         if local_ep.startswith("["):
             m = re.match(r"^\[([^\]]+)\]:(\d+)$", local_ep)
@@ -420,16 +437,9 @@ def _find_listener_pids_for_port(netstat_output, port):
     """Return distinct listening PIDs bound to the given TCP port from netstat -ano."""
     pids = []
     target = int(port)
-    for ln in (netstat_output or "").splitlines():
-        parts = ln.strip().split()
-        if len(parts) < 5 or parts[0].upper() != "TCP" or parts[3].upper() != "LISTENING":
-            continue
-        local_ep = parts[1]
-        if ":" not in local_ep:
-            continue
+    for local_ep, pid in _listening_rows(netstat_output):
         try:
-            port_n = int(local_ep.rsplit(":", 1)[1])
-            pid = int(parts[4])
+            port_n = int(local_ep.rsplit(":", 1)[-1])
         except ValueError:
             continue
         if port_n == target and pid > 0 and pid not in pids:
@@ -470,7 +480,107 @@ def _evaluate_firewall_rules(rule_records, expected_port=8888):
                 break
         if not port_ok:
             problems.append("firewall rule %s does not match configured port %s" % (r, port_str))
+        wanted = "allow" if r == "MuseBridge-Allow-Tailnet" else "block"
+        for m in enabled_matches:
+            if m.get("action") and str(m["action"]).lower() != wanted:
+                problems.append("firewall rule %s does not %s" % (r, wanted))
+            elif wanted == "allow" and "remote" in m and not set(m["remote"] or ["any"]) <= _TAILNET_ONLY:
+                problems.append("firewall rule %s lets in more than the Tailscale network: %s"
+                                % (r, ", ".join(m["remote"]) or "any address"))
     return problems
+
+
+_TAILNET_ONLY = frozenset(("100.64.0.0/255.192.0.0", "100.64.0.0/10", "127.0.0.1", "127.0.0.1/255.255.255.255"))
+_FIREWALL_KEY = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"
+
+
+def _parse_firewall_rule(text):
+    """Read one stored Windows Firewall rule: "v2.33|Action=Allow|Active=TRUE|...|Name=...|"."""
+    fields = {}
+    for part in str(text).split("|"):
+        key, sep, value = part.partition("=")
+        if sep:
+            fields.setdefault(key, []).append(value)
+    first = {k: v[0] for k, v in fields.items()}
+    return {
+        "name": first.get("Name", ""),
+        "enabled": first.get("Active", ""),
+        "action": first.get("Action", ""),
+        "local_port": fields.get("LPort"),
+        "remote": fields.get("RA4", []) + fields.get("RA6", []),
+    }
+
+
+def _read_firewall_rules():
+    """Return the MuseBridge rules. The registry answers at once; Get-NetFirewallRule needs seconds and is
+    only asked when a rule was not found there."""
+    records = []
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _FIREWALL_KEY) as key:
+            for i in range(winreg.QueryInfoKey(key)[1]):
+                text = winreg.EnumValue(key, i)[1]
+                if isinstance(text, str) and "|Name=MuseBridge-" in text:
+                    records.append(_parse_firewall_rule(text))
+    except (ImportError, OSError):
+        records = []
+    if not any("rule missing" in p for p in _evaluate_firewall_rules(records)):
+        return records
+    fw_ps = (
+        "$out = @(); "
+        "Get-NetFirewallRule -DisplayName 'MuseBridge-Allow-Tailnet','MuseBridge-Block-LAN','MuseBridge-Block-Public'"
+        " -ErrorAction SilentlyContinue | ForEach-Object { "
+        "$pf = $_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue; "
+        "$out += [ordered]@{ name=$_.DisplayName; enabled=\"$($_.Enabled)\"; local_port=$pf.LocalPort } }; "
+        "ConvertTo-Json -Depth 3 -Compress $out"
+    )
+    res = _run_headless(
+        ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", fw_ps],
+        capture_output=True, text=True, errors="replace", timeout=60, env=_ps51_env(),
+    )
+    raw = (res.stdout or "").strip()
+    found = json.loads(raw) if raw else []
+    return [found] if isinstance(found, dict) else found
+
+
+def _evaluate_task_xml(name, xml_text, run_level):
+    """Check the settings of one scheduled task. Returns a problem, or "" when all is well.
+
+    Windows leaves out elements that have their default value, and the defaults are the wrong ones here.
+    """
+    try:
+        root = xml.etree.ElementTree.fromstring(re.sub(r"^[^<]*<\?xml[^>]*\?>", "", xml_text).strip())
+    except xml.etree.ElementTree.ParseError:
+        return "%s: unreadable" % name
+    values = {e.tag.rsplit("}", 1)[-1]: (e.text or "").strip() for e in root.iter()}
+    task_enabled = [e for e in root.findall("./{*}Settings/{*}Enabled")]
+    wrong = []
+    if task_enabled and (task_enabled[0].text or "").strip().lower() == "false":
+        wrong.append("disabled")
+    for key, wanted, default in (
+        ("DisallowStartIfOnBatteries", "false", "true"),
+        ("StopIfGoingOnBatteries", "false", "true"),
+        ("ExecutionTimeLimit", "PT0S", "PT72H"),
+        ("RunLevel", "HighestAvailable" if run_level == "Highest" else "LeastPrivilege", "LeastPrivilege"),
+        ("LogonType", "S4U" if name != "MuseBridge-Login" else None, ""),
+    ):
+        actual = values.get(key) or default
+        if wanted and actual != wanted:
+            wrong.append("%s=%s" % (key, actual or "missing"))
+    return "%s: %s" % (name, ", ".join(wrong)) if wrong else ""
+
+
+def _venv_base(venv_dir):
+    """Folder of the Python that a venv was made from, as written in pyvenv.cfg."""
+    try:
+        with open(os.path.join(venv_dir, "pyvenv.cfg"), "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                key, _, value = line.partition("=")
+                if key.strip().lower() == "home":
+                    return value.strip()
+    except OSError:
+        pass
+    return ""
 
 
 def _evaluate_isolated_jupyter_config(config_dir, mode):
@@ -617,66 +727,149 @@ def _ps51_env(base_env=None):
     return env
 
 
+_USER_SID_PREFIXES = ("S-1-5-21-", "S-1-12-1-")  # Local or domain account, and Microsoft Entra ID account
+_RIGHTS_NAMES = {0x1F01FF: "FullControl", 0x1301BF: "Modify", 0x1200A9: "ReadAndExecute", 0x120089: "Read"}
+
+
+class _WindowsSecurity:
+    """The few Windows calls needed to read owners and permissions of files, by account number (SID)."""
+
+    def __init__(self):
+        import ctypes.wintypes as wt
+        self._wt = wt
+        self._adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        p, dword, pp = ctypes.c_void_p, wt.DWORD, ctypes.POINTER(ctypes.c_void_p)
+        for dll, name, args, result in (
+            (self._adv, "GetNamedSecurityInfoW", [wt.LPCWSTR, dword, dword, pp, pp, pp, pp, pp], dword),
+            (self._adv, "GetAce", [p, dword, pp], wt.BOOL),
+            (self._adv, "ConvertSidToStringSidW", [p, pp], wt.BOOL),
+            (self._adv, "LookupAccountSidW", [wt.LPCWSTR, p, wt.LPWSTR, ctypes.POINTER(dword), wt.LPWSTR,
+                                              ctypes.POINTER(dword), ctypes.POINTER(dword)], wt.BOOL),
+            (self._adv, "OpenProcessToken", [wt.HANDLE, dword, ctypes.POINTER(wt.HANDLE)], wt.BOOL),
+            (self._adv, "GetTokenInformation", [wt.HANDLE, dword, p, dword, ctypes.POINTER(dword)], wt.BOOL),
+            (self._k32, "GetCurrentProcess", [], wt.HANDLE),
+            (self._k32, "CloseHandle", [wt.HANDLE], wt.BOOL),
+            (self._k32, "LocalFree", [p], p),
+        ):
+            fn = getattr(dll, name)
+            fn.argtypes, fn.restype = args, result
+
+    def _sid_text(self, sid):
+        out = ctypes.c_void_p()
+        if not self._adv.ConvertSidToStringSidW(sid, ctypes.byref(out)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.wstring_at(out.value)
+        finally:
+            self._k32.LocalFree(out)
+
+    def _account(self, sid):
+        name, domain = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+        name_len, domain_len, kind = self._wt.DWORD(256), self._wt.DWORD(256), self._wt.DWORD()
+        if not self._adv.LookupAccountSidW(None, sid, name, ctypes.byref(name_len), domain,
+                                           ctypes.byref(domain_len), ctypes.byref(kind)):
+            return ""
+        return domain.value + "\\" + name.value if domain.value else name.value
+
+    def current_user(self):
+        token = self._wt.HANDLE()
+        if not self._adv.OpenProcessToken(self._k32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            buf, size = ctypes.create_string_buffer(256), self._wt.DWORD()
+            if not self._adv.GetTokenInformation(token, 1, buf, len(buf), ctypes.byref(size)):  # 1 = TokenUser
+                raise ctypes.WinError(ctypes.get_last_error())
+            return self._sid_text(ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0])
+        finally:
+            self._k32.CloseHandle(token)
+
+    def read(self, path):
+        """Return (owner SID, owner name, [permission entries]) of a file or folder."""
+        owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        # 1 = file or folder; 1 | 4 = owner and permissions
+        err = self._adv.GetNamedSecurityInfoW(path, 1, 1 | 4, ctypes.byref(owner), None, ctypes.byref(dacl), None,
+                                              ctypes.byref(descriptor))
+        if err:
+            raise ctypes.WinError(err)
+        try:
+            entries = []
+            if not dacl.value:  # No list at all means that everybody may do everything.
+                entries.append({"sid": "S-1-1-0", "account": "Everyone", "rights_mask": 0x1F01FF, "access_type": "Allow",
+                                "is_inherited": False, "inherit_only": False})
+            else:
+                count = ctypes.c_ushort.from_address(dacl.value + 4).value
+                for i in range(count):
+                    ace = ctypes.c_void_p()
+                    if not self._adv.GetAce(dacl, i, ctypes.byref(ace)):
+                        raise ctypes.WinError(ctypes.get_last_error())
+                    kind = ctypes.c_ubyte.from_address(ace.value).value
+                    flags = ctypes.c_ubyte.from_address(ace.value + 1).value
+                    if kind not in (0, 1, 9, 10):  # Allow and deny, plain and conditional; files have no others.
+                        continue
+                    sid = ctypes.c_void_p(ace.value + 8)
+                    entries.append({
+                        "sid": self._sid_text(sid), "account": self._account(sid),
+                        "rights_mask": ctypes.c_uint32.from_address(ace.value + 4).value,
+                        "access_type": "Allow" if kind in (0, 9) else "Deny",
+                        "is_inherited": bool(flags & 0x10), "inherit_only": bool(flags & 0x08),
+                    })
+            for e in entries:
+                e["rights_text"] = _RIGHTS_NAMES.get(e["rights_mask"], "")
+            return self._sid_text(owner), self._account(owner), entries
+        finally:
+            self._k32.LocalFree(descriptor)
+
+
+def _profile_owner_sids(profile):
+    """SIDs of the Windows account whose profile folder this is."""
+    import winreg
+    sids = []
+    base = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as key:
+            for i in range(winreg.QueryInfoKey(key)[0]):
+                sid = winreg.EnumKey(key, i)
+                if not sid.startswith(_USER_SID_PREFIXES):
+                    continue
+                try:
+                    with winreg.OpenKey(key, sid) as sub:
+                        folder = os.path.expandvars(str(winreg.QueryValueEx(sub, "ProfileImagePath")[0]))
+                except OSError:
+                    continue
+                if _same_folder(folder, profile):
+                    sids.append(sid)
+    except OSError:
+        pass
+    return sids
+
+
 def _collect_windows_acls(paths, settings_user_profile=None):
-    ps_script = (
-        "$ErrorActionPreference = 'Stop'; "
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-        "$paths = ConvertFrom-Json $env:MUSE_ACL_PATHS; "
-        "$allowedUsers = @(); "
-        "try { $u = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($u) { $allowedUsers += $u } } catch {}; "
-        "$up = $env:MUSE_USER_PROFILE; "
-        "if ($up) { "
-        "  $upNorm = $up.TrimEnd('\\'); "
-        "  try { $upNorm = [System.IO.Path]::GetFullPath($up).TrimEnd('\\') } catch {}; "
-        "  try { "
-        "    Get-ChildItem 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList' -ErrorAction SilentlyContinue | ForEach-Object { "
-        "      $sn = $_.PSChildName; "
-        "      if ($sn -match '^S-1-5-21-.*-\\d+$') { "
-        "        $rp = (Get-ItemProperty -LiteralPath $_.PSPath -Name ProfileImagePath -ErrorAction SilentlyContinue).ProfileImagePath; "
-        "        if ($rp) { "
-        "          $ep = [System.Environment]::ExpandEnvironmentVariables([string]$rp).TrimEnd('\\'); "
-        "          try { $ep = [System.IO.Path]::GetFullPath($ep).TrimEnd('\\') } catch {}; "
-        "          if ($ep.Equals($upNorm, [System.StringComparison]::OrdinalIgnoreCase) -and $allowedUsers -notcontains $sn) { $allowedUsers += $sn } "
-        "        } "
-        "      } "
-        "    } "
-        "  } catch {}; "
-        "  if (Test-Path -LiteralPath $up) { "
-        "    try { $os = (Get-Acl -LiteralPath $up).GetOwner([System.Security.Principal.SecurityIdentifier]).Value; "
-        "      if ($os -and $os -match '^S-1-5-21-.*-\\d+$' -and $allowedUsers -notcontains $os) { $allowedUsers += $os } "
-        "    } catch {} "
-        "  } "
-        "}; "
-        "$entries = @(); "
-        "foreach ($d in @($paths)) { "
-        "  if (-not (Test-Path -LiteralPath $d)) { continue }; "
-        "  $acl = Get-Acl -LiteralPath $d -ErrorAction Stop; "
-        "  foreach ($r in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) { "
-        "    $sid = $r.IdentityReference.Value; "
-        "    $acct = ''; "
-        "    try { $acct = $r.IdentityReference.Translate([System.Security.Principal.NTAccount]).Value } catch {}; "
-        "    $mask = [uint32]($r.FileSystemRights.value__ -band 0xFFFFFFFFL); "
-        "    $inhOnly = (($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0); "
-        "    $entries += [ordered]@{ path=$d; sid=$sid; account=$acct; rights_mask=$mask; rights_text=\"$($r.FileSystemRights)\"; access_type=\"$($r.AccessControlType)\"; is_inherited=[bool]$r.IsInherited; inherit_only=[bool]$inhOnly }; "
-        "  } "
+    """Return (permission entries of all paths, SIDs of the user this installation belongs to)."""
+    windows = _WindowsSecurity()
+    allowed_users = [windows.current_user()]
+    if settings_user_profile:
+        found = _profile_owner_sids(settings_user_profile)
+        if os.path.isdir(settings_user_profile):
+            try:
+                found.append(windows.read(settings_user_profile)[0])
+            except OSError:
+                pass
+        allowed_users += [s for s in found if s.startswith(_USER_SID_PREFIXES) and s not in allowed_users]
+    entries = []
+    for path in paths:
+        if not os.path.exists(path):
+            continue
+        owner, account, rules = windows.read(path)
+        entries += [dict(rule, path=path) for rule in rules]
         # An owner may change the permissions at any time, so the owner counts as someone with write access.
-        "  $own = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; "
-        "  $entries += [ordered]@{ path=$d; sid=$own; account=$acl.Owner; rights_mask=[uint32]0xC0000; rights_text='owner'; access_type='Allow'; is_inherited=$false; inherit_only=$false }; "
-        "}; "
-        "ConvertTo-Json -Depth 4 -Compress @{ allowed_user_sids=$allowedUsers; entries=$entries }"
-    )
-    env = dict(os.environ)
-    env["MUSE_ACL_PATHS"] = json.dumps(list(paths))
-    env["MUSE_USER_PROFILE"] = str(settings_user_profile or "")
-    res = _run_headless(
-        ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=30, env=_ps51_env(env),
-    )
-    if res.returncode != 0:
-        raise RuntimeError((res.stderr or res.stdout or "Get-Acl failed").strip())
-    data = json.loads((res.stdout or "{}").strip() or "{}")
-    return data.get("entries") or [], data.get("allowed_user_sids") or []
+        entries.append({"path": path, "sid": owner, "account": account, "rights_mask": 0xC0000, "rights_text": "owner",
+                        "access_type": "Allow", "is_inherited": False, "inherit_only": False})
+    return entries, allowed_users
+
+
+def _same_folder(a, b):
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
 def _load_install_state(install_root, config_path=None, explicit_state_path=None):
@@ -757,6 +950,7 @@ class HealthRunner:
         self.skip_hidden_audit = skip_hidden_audit
         self.json_mode = json_mode
         self.results = []
+        self._answers = {}
         self.detected_mode = "full"
         self.settings_schema_version = 1
         self.pc_password_missing = False
@@ -765,6 +959,62 @@ class HealthRunner:
         self.results.append({"name": name, "state": state, "detail": detail})
         if not self.json_mode:
             print("[%s] %s - %s" % (state, name, detail))
+
+    # ---------- Slow questions ----------
+    # Each of these starts another program. run() asks them all at once in the background, so the whole
+    # check takes about as long as the slowest one. A check that finds no answer waiting asks by itself.
+
+    def _ask_ahead(self, pool, *questions):
+        for question in questions:
+            self._answers[question.__name__] = pool.submit(question)
+
+    def _answer(self, question):
+        waiting = self._answers.get(question.__name__)
+        return waiting.result() if waiting else question()
+
+    def _ask_tailscale(self):
+        exe = shutil.which("tailscale")
+        if not exe:
+            fallback = r"C:\Program Files\Tailscale\tailscale.exe"
+            if os.path.exists(fallback):
+                exe = fallback
+        if not exe:
+            return None
+        return _run_headless(
+            [exe, "status", "--json", "--peers=false"], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=30,
+        )
+
+    def _ask_listeners(self):
+        return _run_headless(["netstat", "-ano"], capture_output=True, text=True, errors="replace", timeout=30).stdout or ""
+
+    def _ask_tray_processes(self):
+        return _run_headless(
+            ["tasklist", "/FO", "CSV", "/NH", "/FI", "IMAGENAME eq MuseBridgeTray.exe"],
+            capture_output=True, text=True, errors="replace", timeout=30,
+        ).stdout or ""
+
+    def _ask_tasks(self):
+        """Return {task name: XML} of the scheduled tasks that exist."""
+        found = {}
+        for name in ("MuseBridge-Login", "MuseBridge-Boot", "MuseBridge-Watchdog"):
+            code, text = _output_of("schtasks", "/query", "/tn", name, "/xml")
+            if code == 0:
+                found[name] = text
+        return found
+
+    def _ask_kernelspecs(self):
+        return _run_headless([self.venv_jupyter, "kernelspec", "list", "--json"], capture_output=True, text=True, errors="replace", timeout=30)
+
+    def _ask_powershell_starts(self):
+        """Return the command lines of the PowerShell windows and tasks started in the last 24 hours, or None."""
+        code, text = _output_of(
+            "wevtutil", "qe", "Windows PowerShell",
+            "/q:*[System[(EventID=400) and TimeCreated[timediff(@SystemTime) <= 86400000]]]", "/f:xml")
+        if code != 0:
+            return None
+        apps = [html.unescape(app).strip() for app in re.findall(r"HostApplication=([^\r\n<]+)", text)]
+        return [{"app": app} for app in apps if not re.search(r"-WindowStyle\s+Hidden", app, re.IGNORECASE)]
 
     def step_done(self, finished):
         # The Companion App and Setup show this in a progress bar. Off unless asked for.
@@ -775,19 +1025,11 @@ class HealthRunner:
         if platform.system() != "Windows":
             self.segment("Tailscale", "SKIP", "not on the PC; Jupyter login proves tunnel")
             return
-        exe = shutil.which("tailscale")
-        if not exe:
-            fallback = r"C:\Program Files\Tailscale\tailscale.exe"
-            if os.path.exists(fallback):
-                exe = fallback
-        if not exe:
-            self.segment("Tailscale", "FAIL", "tailscale command not found")
-            return
         try:
-            proc = _run_headless(
-                [exe, "status", "--json"], capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=30,
-            )
+            proc = self._answer(self._ask_tailscale)
+            if proc is None:
+                self.segment("Tailscale", "FAIL", "tailscale command not found")
+                return
             if proc.returncode != 0:
                 self.segment("Tailscale", "FAIL", "tailscale status --json exited %d" % proc.returncode)
                 return
@@ -820,9 +1062,8 @@ class HealthRunner:
             # Tailnet listener binding, and live HTTP 200 on /login.
             problems.extend(_evaluate_isolated_jupyter_config(self.config_dir, self.detected_mode))
             try:
-                ns = _run_headless(["netstat", "-ano"], capture_output=True, text=True, errors="replace", timeout=20)
                 bind_probs, bound_addrs = _evaluate_listeners_for_ports(
-                    ns.stdout or "", config.get("_resolved_ports") or [8888]
+                    self._answer(self._ask_listeners), config.get("_resolved_ports") or [8888]
                 )
                 problems.extend(bind_probs)
                 if not bound_addrs and not bind_probs:
@@ -854,8 +1095,8 @@ class HealthRunner:
 
         if platform.system() == "Windows":
             try:
-                ns = _run_headless(["netstat", "-ano"], capture_output=True, text=True, errors="replace", timeout=20)
-                bind_probs, _ = _evaluate_listeners_for_ports(ns.stdout or "", config.get("_resolved_ports") or [8888])
+                bind_probs, _ = _evaluate_listeners_for_ports(
+                    self._answer(self._ask_listeners), config.get("_resolved_ports") or [8888])
                 problems.extend(bind_probs)
             except Exception as e:
                 problems.append("could not inspect TCP listeners: %s" % e)
@@ -899,81 +1140,38 @@ class HealthRunner:
                 problems.append("MuseBridgeTray.settings.json invalid JSON (%s) - fail-closed" % e)
 
         try:
-            proc = _run_headless(
-                ["tasklist", "/FO", "CSV", "/NH", "/FI", "IMAGENAME eq MuseBridgeTray.exe"],
-                capture_output=True, text=True, errors="replace", timeout=30,
-            )
             tray_pids = []
-            for row in csv.reader(io.StringIO(proc.stdout or "")):
+            for row in csv.reader(io.StringIO(self._answer(self._ask_tray_processes))):
                 if len(row) >= 2 and row[0].strip().lower() == "musebridgetray.exe":
                     try:
                         pid = int(row[1].strip())
                     except ValueError:
                         continue
                     img = _win_query_process_image(pid)
-                    if img and os.path.normcase(os.path.normpath(img)) != os.path.normcase(os.path.normpath(self.tray_exe)):
+                    if img and not _same_folder(img, self.tray_exe):
                         continue
                     tray_pids.append(pid)
             if not tray_pids:
                 problems.append("MuseBridgeTray process not running")
 
             required = ("MuseBridge-Login", "MuseBridge-Boot", "MuseBridge-Watchdog") if has_boot else ("MuseBridge-Login", "MuseBridge-Watchdog")
-            found = []
-            for name in required:
-                t = _run_headless(["schtasks", "/query", "/tn", name], capture_output=True, text=True, errors="replace", timeout=20)
-                if t.returncode == 0:
-                    found.append(name)
+            tasks = self._answer(self._ask_tasks)
+            found = [n for n in required if n in tasks]
             missing_tasks = [n for n in required if n not in found]
             if missing_tasks:
                 problems.append("scheduled task(s) missing: %s" % ", ".join(missing_tasks))
             else:
-                task_names = ",".join("'%s'" % n for n in required)
-                ps = (
-                    "Get-ScheduledTask -TaskName " + task_names + " -ErrorAction Stop | "
-                    "ForEach-Object { $_.TaskName + ':' + $_.Settings.DisallowStartIfOnBatteries + ',' + "
-                    "$_.Settings.StopIfGoingOnBatteries + ',' + $_.Settings.ExecutionTimeLimit + ',' + "
-                    "$_.Principal.LogonType + ',' + $_.Principal.RunLevel }"
-                )
-                sp = _run_headless(
-                    ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
-                    capture_output=True, text=True, errors="replace", timeout=30, env=_ps51_env(),
-                )
-                lines = [ln.strip() for ln in (sp.stdout or "").splitlines() if ln.strip()]
                 expected_rl = "Limited" if mode == "sandbox" else "Highest"
-                bad = []
-                for ln in lines:
-                    tname = ln.split(":", 1)[0]
-                    if tname in ("MuseBridge-Watchdog", "MuseBridge-Boot"):
-                        if not ln.endswith(":False,False,PT0S,S4U," + expected_rl):
-                            bad.append(ln)
-                    elif ":False,False,PT0S," not in ln or not ln.endswith("," + expected_rl):
-                        bad.append(ln)
-                if sp.returncode != 0 or len(lines) != len(required) or bad:
-                    problems.append("task settings/RunLevel mismatch (expected %s): %s" % (expected_rl, "; ".join(bad) or "unreadable"))
+                bad = [p for p in (_evaluate_task_xml(n, tasks[n], expected_rl) for n in required) if p]
+                if bad:
+                    problems.append("task settings/RunLevel mismatch (expected %s): %s" % (expected_rl, "; ".join(bad)))
 
-            fw_rules = ("MuseBridge-Allow-Tailnet", "MuseBridge-Block-LAN", "MuseBridge-Block-Public")
-            fw_ps = (
-                "$out = @(); "
-                "Get-NetFirewallRule -DisplayName " + ",".join("'%s'" % r for r in fw_rules) +
-                " -ErrorAction SilentlyContinue | ForEach-Object { "
-                "$pf = $_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue; "
-                "$out += [ordered]@{ name=$_.DisplayName; enabled=\"$($_.Enabled)\"; local_port=$pf.LocalPort } }; "
-                "ConvertTo-Json -Depth 3 -Compress $out"
-            )
-            fw_res = _run_headless(
-                ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", fw_ps],
-                capture_output=True, text=True, errors="replace", timeout=30, env=_ps51_env(),
-            )
-            fw_raw = (fw_res.stdout or "").strip()
-            fw_records = json.loads(fw_raw) if fw_raw else []
-            if isinstance(fw_records, dict):
-                fw_records = [fw_records]
-            problems.extend(_evaluate_firewall_rules(fw_records, expected_port=tray_port))
+            problems.extend(_evaluate_firewall_rules(_read_firewall_rules(), expected_port=tray_port))
 
             if not (os.path.isfile(self.venv_python) and os.path.isfile(self.venv_jupyter)):
                 problems.append("venv incomplete: python.exe or jupyter.exe missing")
             else:
-                ks = _run_headless([self.venv_jupyter, "kernelspec", "list", "--json"], capture_output=True, text=True, errors="replace", timeout=30)
+                ks = self._answer(self._ask_kernelspecs)
                 if ks.returncode != 0:
                     problems.append("jupyter kernelspec list failed (exit %d)" % ks.returncode)
                 else:
@@ -982,8 +1180,7 @@ class HealthRunner:
                     vpref = (os.path.normcase(os.path.normpath(self.venv_dir)).replace("/", "\\").rstrip("\\") + "\\").lower()
                     if not rdir.startswith(vpref):
                         problems.append("python3 kernelspec points outside venv: %s" % (rdir or "missing"))
-                    bp = _run_headless([self.venv_python, "-c", "import sys; print(sys.base_prefix)"], capture_output=True, text=True, errors="replace", timeout=20)
-                    if "anaconda" in (bp.stdout or "").lower() or "miniconda" in (bp.stdout or "").lower():
+                    if re.search(r"(ana|mini)conda", _venv_base(self.venv_dir), re.IGNORECASE):
                         problems.append("venv base is Anaconda/Miniconda")
 
             if not os.path.isfile(self.tray_exe):
@@ -1006,8 +1203,7 @@ class HealthRunner:
             # Process privilege check (both MuseBridgeTray and listening Jupyter server PID)
             targets = {pid: "MuseBridgeTray" for pid in tray_pids}
             try:
-                ns = _run_headless(["netstat", "-ano"], capture_output=True, text=True, errors="replace", timeout=20)
-                for jpid in _find_listener_pids_for_port(ns.stdout or "", tray_port):
+                for jpid in _find_listener_pids_for_port(self._answer(self._ask_listeners), tray_port):
                     if jpid not in targets:
                         targets[jpid] = "Jupyter"
             except Exception:
@@ -1018,24 +1214,26 @@ class HealthRunner:
 
             # Strict mode-aware install-folder ACL + JupyterConfig read ACL + password-file ACL
             acl_dirs = [d for d in (self.install_root, self.tray_dir, self.config_dir, self.command_log_dir, self.venv_dir) if os.path.isdir(d)]
-            entries, allowed_users = _collect_windows_acls(acl_dirs, settings_user_profile=settings_user_profile)
-            acl_findings = _evaluate_install_folder_acl(entries, allowed_user_sids=allowed_users, mode=mode)
-            if acl_findings:
-                problems.append("install-folder ACL violation (%s mode): %s" % (mode, "; ".join(acl_findings)))
-
             jcfg_paths = [
                 p for p in (self.config_dir, os.path.join(self.config_dir, "jupyter_server_config.json"), self.command_log_dir)
                 if os.path.exists(p)
             ]
-            if jcfg_paths:
-                jcfg_entries, jcfg_allowed = _collect_windows_acls(jcfg_paths, settings_user_profile=settings_user_profile)
-                problems.extend(_evaluate_jupyter_config_acl(jcfg_entries, allowed_user_sids=jcfg_allowed))
-
             pw_file = (config or {}).get("_resolved_password_file")
-            if pw_file and os.path.isfile(pw_file):
-                pw_entries, pw_allowed = _collect_windows_acls([pw_file], settings_user_profile=settings_user_profile)
-                pw_findings = _evaluate_password_file_acl(pw_entries, pw_file, sandbox_dir=sandbox_dir, allowed_user_sids=pw_allowed)
-                problems.extend(pw_findings)
+            pw_paths = [pw_file] if pw_file and os.path.isfile(pw_file) else []
+            entries, allowed_users = _collect_windows_acls(
+                dict.fromkeys(acl_dirs + jcfg_paths + pw_paths), settings_user_profile=settings_user_profile)
+
+            def rules_of(paths):
+                return [e for e in entries if e["path"] in paths]
+
+            acl_findings = _evaluate_install_folder_acl(rules_of(acl_dirs), allowed_user_sids=allowed_users, mode=mode)
+            if acl_findings:
+                problems.append("install-folder ACL violation (%s mode): %s" % (mode, "; ".join(acl_findings)))
+
+            problems.extend(_evaluate_jupyter_config_acl(rules_of(jcfg_paths), allowed_user_sids=allowed_users))
+            if pw_paths:
+                problems.extend(_evaluate_password_file_acl(
+                    rules_of(pw_paths), pw_file, sandbox_dir=sandbox_dir, allowed_user_sids=allowed_users))
 
             notes = []
             if os.path.exists(os.path.join(self.tray_dir, "watchdog_pause_until.txt")):
@@ -1079,14 +1277,47 @@ class HealthRunner:
             self.segment("agy CLI", "SKIP", "not on the PC")
             return
 
-        state, _ = _load_install_state(self.install_root, self.config_path, self.install_state_path)
-        agy_selected = False
-        if state is not None:
-            if not state.get("google_pack_enabled") or "agy" not in (state.get("selected_channels") or []):
-                self.segment("agy CLI", "SKIP", "optional Google Pack / agy channel not selected in install-state.json")
-                return
-            agy_selected = True
+        agy_selected = self._agy_selected()
+        if agy_selected is False:
+            self.segment("agy CLI", "SKIP", "optional Google Pack / agy channel not selected in install-state.json")
+            return
 
+        exe = self._find_agy()
+        if not exe:
+            if agy_selected:
+                self.segment("agy CLI", "FAIL", "agy channel is selected in install-state.json but agy.exe was not found")
+            else:
+                self.segment("agy CLI", "SKIP", "optional Google Pack not yet selected and agy not installed")
+            return
+
+        try:
+            proc = self._answer(self._ask_agy)
+            if proc.returncode == 0 and (proc.stdout or proc.stderr):
+                self.segment("agy CLI", "PASS", "agy found at %s and answers --help" % exe)
+            elif not agy_selected:
+                self.segment("agy CLI", "SKIP", "optional Google Pack not selected (agy --help exited %d)" % proc.returncode)
+            else:
+                self.segment("agy CLI", "FAIL", "agy found but --help exited %d" % proc.returncode)
+        except Exception as e:
+            if not agy_selected:
+                self.segment("agy CLI", "SKIP", "optional Google Pack not selected (agy probe skipped: %s)" % e)
+            else:
+                self.segment("agy CLI", "FAIL", "agy --help failed: %s" % e)
+
+    def _agy_selected(self):
+        """True or False as chosen in install-state.json, None when nobody has chosen yet."""
+        state, _ = _load_install_state(self.install_root, self.config_path, self.install_state_path)
+        if state is None:
+            return None
+        return bool(state.get("google_pack_enabled")) and "agy" in (state.get("selected_channels") or [])
+
+    def _ask_agy(self):
+        exe = self._find_agy() if self._agy_selected() is not False else None
+        if not exe:
+            return None
+        return _run_headless([exe, "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+
+    def _find_agy(self):
         exe = shutil.which("agy")
         if not exe and os.environ.get("LOCALAPPDATA"):
             cand = os.path.join(os.environ["LOCALAPPDATA"], "agy", "bin", "agy.exe")
@@ -1102,60 +1333,17 @@ class HealthRunner:
                         exe = cand
             except Exception:
                 pass
-
-        if not exe:
-            if agy_selected:
-                self.segment("agy CLI", "FAIL", "agy channel is selected in install-state.json but agy.exe was not found")
-            else:
-                self.segment("agy CLI", "SKIP", "optional Google Pack not yet selected and agy not installed")
-            return
-
-        try:
-            proc = _run_headless([exe, "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-            if proc.returncode == 0 and (proc.stdout or proc.stderr):
-                self.segment("agy CLI", "PASS", "agy found at %s and answers --help" % exe)
-            elif not agy_selected:
-                self.segment("agy CLI", "SKIP", "optional Google Pack not selected (agy --help exited %d)" % proc.returncode)
-            else:
-                self.segment("agy CLI", "FAIL", "agy found but --help exited %d" % proc.returncode)
-        except Exception as e:
-            if not agy_selected:
-                self.segment("agy CLI", "SKIP", "optional Google Pack not selected (agy probe skipped: %s)" % e)
-            else:
-                self.segment("agy CLI", "FAIL", "agy --help failed: %s" % e)
+        return exe
 
     def check_hidden_window_audit(self):
         if self.skip_hidden_audit or platform.system() != "Windows":
             self.segment("Hidden-window audit", "SKIP", "non-Windows host or --skip-hidden-audit")
             return
-        ps = (
-            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-            "$since = (Get-Date).AddHours(-24); "
-            "$evts = Get-WinEvent -FilterHashtable @{ LogName='Windows PowerShell'; Id=400; StartTime=$since } -ErrorAction SilentlyContinue; "
-            "$out = @(); "
-            "foreach ($e in @($evts)) { "
-            "  $msg = $e.Message; "
-            "  if ($msg -match 'HostApplication=([^\\r\\n]+)') { "
-            "    $app = $Matches[1].Trim(); "
-            "    if ($app -notmatch '(?i)-WindowStyle\\s+Hidden') { "
-            "      $out += [ordered]@{ time=$e.TimeCreated.ToUniversalTime().ToString('o'); app=$app } "
-            "    } "
-            "  } "
-            "}; "
-            "ConvertTo-Json -Depth 3 -Compress $out"
-        )
         try:
-            res = _run_headless(
-                ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, env=_ps51_env(),
-            )
-            if res.returncode != 0:
+            items = self._answer(self._ask_powershell_starts)
+            if items is None:
                 self.segment("Hidden-window audit", "SKIP", "could not query Windows PowerShell event log (ID 400)")
                 return
-            raw = (res.stdout or "").strip()
-            items = json.loads(raw) if raw else []
-            if isinstance(items, dict):
-                items = [items]
             muse_defects, interactive_notes = _evaluate_hidden_window_events(items)
             if muse_defects:
                 self.segment("Hidden-window audit", "FAIL",
@@ -1188,6 +1376,21 @@ class HealthRunner:
             except Exception:
                 pass
 
+        if platform.system() != "Windows":
+            return self._check_segments(cfg, cfg_err)
+        # Threads that are still waiting for a slow program must not hold up the result.
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+        try:
+            self._ask_ahead(pool, self._ask_tailscale, self._ask_listeners, self._ask_tray_processes, self._ask_tasks, self._ask_agy)
+            if os.path.isfile(self.venv_jupyter):
+                self._ask_ahead(pool, self._ask_kernelspecs)
+            if not self.skip_hidden_audit:
+                self._ask_ahead(pool, self._ask_powershell_starts)
+            return self._check_segments(cfg, cfg_err)
+        finally:
+            pool.shutdown(wait=False)
+
+    def _check_segments(self, cfg, cfg_err):
         self.check_tailscale()
         self.step_done(1)
         if cfg_err:
@@ -1254,6 +1457,13 @@ def main():
     args = parser.parse_args()
     if args.kernel_warn_above < 0:
         parser.error("--kernel-warn-above must be zero or more.")
+    if platform.system() == "Windows":
+        # Windows looks for programs in the current folder first, and this check often runs as administrator.
+        # So work from a folder that only administrators can change. Given paths keep their meaning.
+        for name in ("install_root", "config", "install_state"):
+            if getattr(args, name):
+                setattr(args, name, os.path.abspath(getattr(args, name)))
+        os.chdir(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"))
 
     runner = HealthRunner(
         install_root=args.install_root,

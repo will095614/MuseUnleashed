@@ -538,6 +538,16 @@ class CheckAllEvaluatorNegativeTests(unittest.TestCase):
         self.assertEqual(len(probs), 3)
         self.assertEqual(check_all._find_listener_pids_for_port(good_ns, 8888), [1234])
 
+        # Windows translates the state, for example into two words. Established connections are no listeners.
+        translated = (
+            "  TCP    0.0.0.0:8888           0.0.0.0:0              ABH\u00d6REN         77\n"
+            "  TCP    100.64.10.20:8888      0.0.0.0:0              EN ESCUCHA      78\n"
+            "  TCP    100.64.10.20:8888      100.64.10.21:50000     HERGESTELLT     79\n"
+            "  UDP    0.0.0.0:8888           *:*                                    80\n"
+        )
+        self.assertEqual(len(check_all._evaluate_listeners_for_ports(translated, [8888])[0]), 1)
+        self.assertEqual(check_all._find_listener_pids_for_port(translated, 8888), [77, 78])
+
     def test_firewall_port_and_missing_rule_checks(self):
         good = [
             {"name": "MuseBridge-Allow-Tailnet", "enabled": "True", "local_port": "8888"},
@@ -551,6 +561,61 @@ class CheckAllEvaluatorNegativeTests(unittest.TestCase):
         disabled = [dict(x) for x in good]
         disabled[1]["enabled"] = "False"
         self.assertEqual(len(check_all._evaluate_firewall_rules(disabled, expected_port=8888)), 1)
+
+    def test_firewall_rules_as_windows_stores_them(self):
+        rule = "v2.33|Action=%s|Active=TRUE|Dir=In|Protocol=6|LPort=8888|%sName=%s|"
+        tailnet = "RA4=100.64.0.0/255.192.0.0|RA4=127.0.0.1|"
+        stored = [("Allow", tailnet, "MuseBridge-Allow-Tailnet"), ("Block", "RA4=10.0.0.0/255.0.0.0|", "MuseBridge-Block-LAN"),
+                  ("Block", "", "MuseBridge-Block-Public")]
+
+        def problems(rows):
+            return check_all._evaluate_firewall_rules([check_all._parse_firewall_rule(rule % r) for r in rows])
+
+        self.assertEqual(problems(stored), [])
+        self.assertIn("missing", problems(stored[1:])[0])
+        for remote in ("", tailnet + "RA4=192.168.0.0/255.255.0.0|", "RA6=2001:db8::/32|"):
+            self.assertIn("more than the Tailscale network", problems([("Allow", remote, stored[0][2])] + stored[1:])[0], remote)
+        self.assertIn("does not block", problems(stored[:2] + [("Allow", "", "MuseBridge-Block-Public")])[0])
+
+    def test_scheduled_task_settings(self):
+        xml = ('<?xml version="1.0" encoding="UTF-16"?>\r\n<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+               "<RegistrationInfo><Author>\xa4\xa4\xa4\xe5</Author></RegistrationInfo><Principals><Principal><LogonType>%s</LogonType>%s"
+               "</Principal></Principals><Settings>%s<ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings></Task>")
+        highest, battery = "<RunLevel>HighestAvailable</RunLevel>", (
+            "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>")
+
+        def check(name, text, level):
+            return check_all._evaluate_task_xml(name, text, level)
+
+        self.assertEqual(check("MuseBridge-Boot", xml % ("S4U", highest, battery), "Highest"), "")
+        self.assertEqual(check("MuseBridge-Login", xml % ("InteractiveToken", highest, battery), "Highest"), "")
+        self.assertEqual(check("MuseBridge-Boot", xml % ("S4U", "", battery), "Limited"), "")
+        # Windows leaves out default values, and those are the wrong ones here.
+        self.assertIn("RunLevel=LeastPrivilege", check("MuseBridge-Boot", xml % ("S4U", "", battery), "Highest"))
+        self.assertIn("DisallowStartIfOnBatteries=true", check("MuseBridge-Boot", xml % ("S4U", highest, ""), "Highest"))
+        self.assertIn("LogonType=InteractiveToken", check("MuseBridge-Watchdog", xml % ("InteractiveToken", highest, battery), "Highest"))
+        self.assertIn("disabled", check("MuseBridge-Login", xml % ("InteractiveToken", highest, battery + "<Enabled>false</Enabled>"), "Highest"))
+        self.assertIn("unreadable", check("MuseBridge-Login", "ERROR", "Highest"))
+
+    def test_slow_questions_are_asked_once_and_at_the_same_time(self):
+        runner = check_all.HealthRunner(install_root=tempfile.gettempdir(), config_path="missing.json", json_mode=True)
+        asked, both_running = [], threading.Barrier(2, timeout=10)
+
+        def _ask_one():
+            both_running.wait()
+            asked.append(1)
+            return "one"
+
+        def _ask_two():
+            both_running.wait()
+            raise OSError("no such program")
+
+        with check_all.concurrent.futures.ThreadPoolExecutor(2) as pool:
+            runner._ask_ahead(pool, _ask_one, _ask_two)
+            self.assertEqual([runner._answer(_ask_one), runner._answer(_ask_one)], ["one", "one"])
+            with self.assertRaises(OSError):
+                runner._answer(_ask_two)
+        self.assertEqual(asked, [1])
 
     def test_missing_isolated_jupyter_config_fails_closed(self):
         tmp = tempfile.mkdtemp(prefix="muse_miss_jcfg_")
