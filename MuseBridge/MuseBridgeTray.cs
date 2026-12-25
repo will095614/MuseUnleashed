@@ -1698,7 +1698,7 @@ namespace MuseBridgeTray
             // terminals disabled, token auth disabled (locked password only).
             string cmdArgs = "/c \"" + start + " --ip=" + bindIp + " --port=" + Port +
                 " --no-browser --ServerApp.port_retries=0 --ServerApp.terminals_enabled=False" +
-                " --IdentityProvider.token=\"\" --ServerApp.root_dir=\"" + quotedRootDir +
+                " --IdentityProvider.token=\"\" --PasswordIdentityProvider.password_required=True --ServerApp.root_dir=\"" + quotedRootDir +
                 "\" >> \"" + Path.Combine(BaseDir, "jupyter.log") + "\" 2>&1\"";
 
             ProcessStartInfo psi = new ProcessStartInfo(WinTools.InSystem("cmd.exe"), cmdArgs);
@@ -1730,6 +1730,13 @@ namespace MuseBridgeTray
             string runtimeDir = Path.Combine(BaseDir, "runtime");
             try { Directory.CreateDirectory(runtimeDir); } catch { }
             psi.EnvironmentVariables["JUPYTER_RUNTIME_DIR"] = runtimeDir;
+            // The python3 kernel always comes from our environment, even if another Python on this PC has
+            // registered one of the same name.
+            psi.EnvironmentVariables["JUPYTER_PREFER_ENV_PATH"] = "1";
+            // Settings that the user made for a Jupyter of their own. JUPYTER_NO_CONFIG would even switch off
+            // ours, and with it the password.
+            foreach (string name in new string[] { "JUPYTER_NO_CONFIG", "JUPYTER_TOKEN", "JUPYTERLAB_SETTINGS_DIR", "JUPYTERLAB_WORKSPACES_DIR" })
+                psi.EnvironmentVariables.Remove(name);
 
             string profile = Environment.GetEnvironmentVariable("USERPROFILE");
             if (!string.IsNullOrEmpty(UserProfile) && !string.Equals(profile, UserProfile, StringComparison.OrdinalIgnoreCase))

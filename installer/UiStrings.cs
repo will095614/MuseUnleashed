@@ -399,6 +399,7 @@ namespace MuseUnleashedSetup
             add("NextHistoryBody", "Open MuseUnleashed from the taskbar and choose Command History.", "從工作列打開 MuseUnleashed，選「執行紀錄」。", "从任务栏打开 MuseUnleashed，选「执行记录」。");
             add("NextSyncTitle", "Let Muse know", "告訴 Muse", "告诉 Muse");
             add("NextUpdateBody", "Ask Muse in chat to update its own copy of the project.", "在聊天室請 Muse 更新它那邊的專案檔案。", "在聊天室请 Muse 更新它那边的项目文件。");
+            add("NextLegacyBody", "Muse still works with the old project. Paste this link and ask Muse to switch to it: https://github.com/will095614/MuseUnleashed\nOld files that are no longer used were moved into the backup folder.", "Muse 那邊用的還是舊專案。請貼上這個連結，請 Muse 改用新的：https://github.com/will095614/MuseUnleashed\n用不到的舊檔案已移到備份資料夾。", "Muse 那边用的还是旧项目。请贴上这个链接，请 Muse 改用新的：https://github.com/will095614/MuseUnleashed\n用不到的旧文件已移到备份文件夹。");
             add("NextSwitchBody", "Ask Muse in chat to read the new access mode.", "在聊天室請 Muse 重新讀取存取模式。", "在聊天室请 Muse 重新读取访问模式。");
             add("BtnPairAgain", "Pair again with Muse", "重新配對 Muse", "重新配对 Muse");
             add("BtnOpenApp", "Open MuseUnleashed", "打開 MuseUnleashed", "打开 MuseUnleashed");

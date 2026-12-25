@@ -58,7 +58,7 @@ Every step verifies **actual system state** (running process, bound Tailscale IP
 ### Step 3 (`venv_jupyter`): Isolated Python venv, JupyterLab, and isolated `JupyterConfig`
 
 - Creates `<InstallRoot>\jupyter-env`, installs `jupyterlab` + `ipykernel` (the current releases at that moment; a later update keeps the installed versions), and registers `python3` kernelspec with `--prefix <InstallRoot>\jupyter-env`.
-- Moves any shadowing `%APPDATA%\jupyter\kernels\python3` to `%APPDATA%\jupyter\python3-kernelspec.bak` (reversible).
+- Leaves a `python3` kernel that another Python registered for the user (`%APPDATA%\jupyter\kernels\python3`) alone. The app starts Jupyter with `JUPYTER_PREFER_ENV_PATH=1`, so the kernel in `jupyter-env` is used.
 - Generates `<InstallRoot>\MuseBridge\JupyterConfig\jupyter_server_config.json` and `jupyter_server_config.py` using `build_jupyter_config.py` (`JUPYTER_CONFIG_DIR`, never polluting `%USERPROFILE%\.jupyter`): disables terminals (`terminals_enabled=False`), disables token auth (`token=""`), preserves XSRF/origin checks, wires `SandboxContentsManager` in Sandbox mode, and turns on the command history recorder (`command_log.py`).
 - **Verification:** Venv `python.exe` and `jupyter.exe` answer, `kernelspec list --json` points inside `jupyter-env`, base prefix is not Anaconda/Miniconda, and isolated config passes verification.
 

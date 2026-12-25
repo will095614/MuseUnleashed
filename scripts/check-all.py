@@ -1004,7 +1004,8 @@ class HealthRunner:
         return found
 
     def _ask_kernelspecs(self):
-        return _run_headless([self.venv_jupyter, "kernelspec", "list", "--json"], capture_output=True, text=True, errors="replace", timeout=30)
+        return _run_headless([self.venv_jupyter, "kernelspec", "list", "--json"], capture_output=True, text=True, errors="replace",
+                             timeout=30, env=dict(os.environ, JUPYTER_PREFER_ENV_PATH="1"))  # As the app starts Jupyter
 
     def _ask_powershell_starts(self):
         """Return the command lines of the PowerShell windows and tasks started in the last 24 hours, or None."""

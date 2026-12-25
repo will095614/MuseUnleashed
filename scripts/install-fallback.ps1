@@ -275,7 +275,10 @@ $ConfigDir = Join-Path $InstallRoot 'MuseBridge\JupyterConfig'
 $VenvDir = Join-Path $InstallRoot 'jupyter-env'
 $pwFile = Join-Path $TrayDir 'jupyter-password.txt'
 $isoJson = Join-Path $ConfigDir 'jupyter_server_config.json'
-$legacyJupJson = if ($InteractiveUserProfile) { Join-Path $InteractiveUserProfile '.jupyter\jupyter_server_config.json' } else { '' }
+# The older MuseForWindows kept the password of its Jupyter in a folder of its own, and before that in the user's.
+$oldPlaces = @(Join-Path $TrayDir 'jupyter-home\config\jupyter_server_config.json')
+if ($InteractiveUserProfile) { $oldPlaces += Join-Path $InteractiveUserProfile '.jupyter\jupyter_server_config.json' }
+$legacyJupJson = "$($oldPlaces | Where-Object { (Test-Path -LiteralPath $_) -and (Select-String -LiteralPath $_ -Pattern '"(argon2|sha1|sha256|sha512):' -Quiet) } | Select-Object -First 1)"
 $isExistingInstall = (Test-Path -LiteralPath (Join-Path $TrayDir 'MuseBridgeTray.settings.json')) -or (Test-Path -LiteralPath $isoJson) -or (Test-Path -LiteralPath $pwFile) -or (Test-Path -LiteralPath (Join-Path $InstallRoot 'jupyter\config.json'))
 if (-not $isExistingInstall) {
     # On many PCs every Windows account may change new folders under C:\. Programs from this folder run as
@@ -359,20 +362,10 @@ if (-not (Test-Path -LiteralPath $venvPy)) {
     if ($LASTEXITCODE -ne 0) { throw 'venv creation failed' }
 }
 & $venvPy -m pip install --quiet --upgrade pip
-& $venvPy -m pip install --quiet jupyterlab ipykernel
+& $venvPy -m pip install --quiet 'jupyterlab>=4' ipykernel
 if ($LASTEXITCODE -ne 0) { throw 'pip install jupyterlab ipykernel failed' }
 & $venvPy -m ipykernel install --prefix $VenvDir --name python3
 if ($LASTEXITCODE -ne 0) { throw 'ipykernel install failed' }
-if ($InteractiveUserProfile) {
-    $shadowKs = Join-Path $InteractiveUserProfile 'AppData\Roaming\jupyter\kernels\python3'
-    if (Test-Path -LiteralPath $shadowKs) {
-        $bakKs = Join-Path $InteractiveUserProfile 'AppData\Roaming\jupyter\python3-kernelspec.bak'
-        if (Test-Path -LiteralPath $bakKs) {
-            $bakKs = $bakKs + '-' + (Get-Date).ToString('yyyyMMddHHmmss')
-        }
-        Move-Item -LiteralPath $shadowKs -Destination $bakKs -Force
-    }
-}
 Write-Host '[PASS] Step 3 venv and native kernelspec ready.'
 
 # Step 4: Locked 36-char random password (rejection-sampled, ACL locked before writing) + isolated JupyterConfig
@@ -386,6 +379,30 @@ function Set-PasswordFileStrictAcl([string]$Path, [string]$Sid, [switch]$CreateI
     if (-not (Test-Path -LiteralPath $Path)) { return }
     $mod = if ($Sid) { @($Sid) } else { @() }
     Set-StrictFileAcl -FilePath $Path -FullSids @('S-1-5-18', 'S-1-5-32-544') -ModifySids $mod -ReadSids @()
+}
+
+# An upgrade of the older project: keep its settings before anything below changes them. The last step moves
+# everything there that only the older version used.
+$oldSettings = $null
+$settingsFile = Join-Path $TrayDir 'MuseBridgeTray.settings.json'
+if (Test-Path -LiteralPath $settingsFile) {
+    try { $oldSettings = (Get-Content -LiteralPath $settingsFile -Raw -Encoding UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json } catch { }
+}
+$isOldVersion = $oldSettings -and -not $oldSettings.PSObject.Properties['SchemaVersion']
+$oldBackup = "$InstallRoot-backup-$((Get-Date).ToString('yyyyMMdd-HHmmss'))"
+if ($isOldVersion) {
+    if (Test-Path -LiteralPath $oldBackup) { throw "$oldBackup already exists" }
+    New-Item -ItemType Directory -Path $oldBackup | Out-Null
+    Set-StrictDirectoryAcl -DirPath $oldBackup -FullSids @('S-1-5-18', 'S-1-5-32-544') -ModifySids @($InteractiveUserSid) -ReadExecSids @() -ReadSids @()
+    foreach ($rel in 'MuseBridge\Tray\MuseBridgeTray.settings.json', 'MuseBridge\Tray\MuseBridgeTray.exe', 'MuseBridge\Tray\jupyter-password.txt', 'jupyter\config.json') {
+        $from = Join-Path $InstallRoot $rel
+        if (Test-Path -LiteralPath $from) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent (Join-Path $oldBackup $rel)) | Out-Null
+            Copy-Item -LiteralPath $from -Destination (Join-Path $oldBackup $rel)
+        }
+    }
+    Remove-Item -LiteralPath (Join-Path $TrayDir 'failure_budget.json') -Force -ErrorAction SilentlyContinue
+    Write-Host "[INFO] Upgrading the older project. Its settings are kept in $oldBackup"
 }
 
 $hasLegacyJson = [bool]($legacyJupJson -and (Test-Path -LiteralPath $legacyJupJson))
@@ -528,6 +545,7 @@ $settingsObj['UserProfile'] = $InteractiveUserProfile
 $settingsObj['Mode'] = $Mode
 $settingsObj['Port'] = $Port
 $settingsObj['HasBootTask'] = (-not $SkipBootTask)
+if ($isOldVersion) { $settingsObj.Remove('JupyterExe') } # It could point to a Jupyter that nobody maintains any more.
 $settingsObj['JupyterConfigDir'] = $ConfigDir
 if ($Mode -eq 'sandbox') { $settingsObj['SandboxDir'] = $SandboxDir }
 # The app shows this version, and Setup compares it to decide whether an update is needed.
@@ -629,6 +647,9 @@ if (-not $ready) {
 if ($LASTEXITCODE -ne 0) {
     Write-Host '[FAIL] check-all.py reported failures above.'
     exit 1
+}
+if ($isOldVersion) {
+    & $venvPy (Join-Path $InstallRoot 'scripts\retire-old-version.py') --install-root $InstallRoot --backup $oldBackup --user-profile $InteractiveUserProfile --user-sid $InteractiveUserSid
 }
 
 Write-Host ''

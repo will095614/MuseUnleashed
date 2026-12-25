@@ -340,6 +340,9 @@ def check_rename_clean(root, files, record):
         "formerly",
         "old ",
         "museforwindows ->",
+        "# written by museforwindows",
+        "/museforwindows",
+        ".equals(\"museforwindows\"",
         "islegacymuseforwindows",
         "\"legacy_name\"",
     )

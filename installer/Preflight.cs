@@ -598,7 +598,7 @@ namespace MuseUnleashedSetup
             catch (COMException) { }
         }
 
-        static string ReadProfilePathForSid(string sid)
+        internal static string ReadProfilePathForSid(string sid)
         {
             try
             {
@@ -927,7 +927,7 @@ namespace MuseUnleashedSetup
                     string journal = Path.Combine(cand, @"MuseBridge\Tray\install-journal.json");
                     r.ExistingInstallFound = true;
                     r.ExistingInstallRoot = cand;
-                    r.IsLegacyMuseForWindows = Path.GetFileName(cand.TrimEnd('\\')).Equals("MuseForWindows", StringComparison.OrdinalIgnoreCase);
+                    r.IsLegacyMuseForWindows = IsOldVersion(cand);
                     r.ExistingUserStopped = File.Exists(Path.Combine(cand, @"MuseBridge\Tray\user_stopped.flag"));
                     r.InterruptedJournalFound = File.Exists(journal);
                     ReadExistingSettings(r, settings);
@@ -942,6 +942,24 @@ namespace MuseUnleashedSetup
             }
 
             LoadInterruptedCheckpointIntoReport(r);
+        }
+
+        // Is this still the older MuseForWindows? The folder keeps its name after the upgrade, so the name does not tell.
+        // The old version never wrote a SchemaVersion, and going back after a failed upgrade restores its settings.
+        internal static bool IsOldVersion(string installRoot)
+        {
+            try
+            {
+                Dictionary<string, object> d = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(
+                    Path.Combine(installRoot, @"MuseBridge\Tray\MuseBridgeTray.settings.json"), Encoding.UTF8).TrimStart('\uFEFF')) as Dictionary<string, object>;
+                if (d != null) return !d.ContainsKey("SchemaVersion");
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { } // Not JSON
+            catch (InvalidOperationException) { }
+            return !File.Exists(Path.Combine(installRoot, @"MuseBridge\JupyterConfig\jupyter_server_config.json")) &&
+                Path.GetFileName(installRoot.TrimEnd('\\')).Equals("MuseForWindows", StringComparison.OrdinalIgnoreCase);
         }
 
         static void ReadExistingSettings(PreflightReport r, string settingsPath)

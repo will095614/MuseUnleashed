@@ -1581,7 +1581,8 @@ namespace MuseUnleashedSetup
             {
                 UiCard next = body.Add(new UiCard(14f));
                 next.Add(Say(new UiLabel("", UiFont.BodyStrong), "NextTitle"));
-                if (action == SetupAction.Update) AddNext(next, UiIcon.Link, "NextSyncTitle", "NextUpdateBody");
+                if (kept && options.IsLegacyMigration) AddNext(next, UiIcon.Link, "NextSyncTitle", "NextLegacyBody");
+                else if (action == SetupAction.Update) AddNext(next, UiIcon.Link, "NextSyncTitle", "NextUpdateBody");
                 if (action == SetupAction.SwitchMode) AddNext(next, UiIcon.Link, "NextSyncTitle", "NextSwitchBody");
                 if (!kept) AddNext(next, UiIcon.Globe, "NextExpiryTitle", "NextExpiryBody");
                 if (action == SetupAction.FreshInstall || action == SetupAction.FreshOverwrite) AddNext(next, UiIcon.Package, "NextAddonsTitle", "NextAddonsBody");

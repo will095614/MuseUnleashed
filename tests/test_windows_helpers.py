@@ -197,6 +197,12 @@ namespace MuseUnleashedSetup {
             Assert(!InstallEngine.RunsFrom(Venv, "python.exe", BasePython, "python " + Venv + @"-old\job.py"), "Another folder is not ours");
             Assert(!InstallEngine.RunsFrom(Venv, "System", null, null), "Programs without a path are not ours");
 
+            string sid, elsewhere = Path.Combine(root, "somebody");
+            using (System.Security.Principal.WindowsIdentity me = System.Security.Principal.WindowsIdentity.GetCurrent()) sid = me.User.Value;
+            Assert(InstallEngine.DesktopOf(elsewhere, sid) == Path.Combine(elsewhere, "Desktop"), "The Desktop of another account must not be used");
+            Assert(string.Equals(InstallEngine.DesktopOf(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), sid),
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), StringComparison.OrdinalIgnoreCase), "The real Desktop was not found");
+
             List<int> steps = new List<int>();
             Stopwatch w = Stopwatch.StartNew();
             PreflightReport r = Preflight.Run(delegate(int n) { steps.Add(n); });

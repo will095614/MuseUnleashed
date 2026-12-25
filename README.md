@@ -18,7 +18,7 @@
 
 ## How this compares with the previous `MuseForWindows`
 
-This project grew out of the older [MuseForWindows](https://github.com/will095614/MuseForWindows) repository (kept online unchanged for anyone who prefers a manual, guide-first setup). Both connect Muse over Tailscale to a local JupyterLab helper on your Windows PC, and both work with web, mobile, or desktop Muse — the main difference is that `MuseUnleashed` replaces most manual steps with a friendly app while tightening safety and isolation:
+This project grew out of the older [MuseForWindows](https://github.com/will095614/MuseForWindows) repository (still available for anyone who prefers a manual, guide-first setup). Both connect Muse over Tailscale to a local JupyterLab helper on your Windows PC, and both work with web, mobile, or desktop Muse — the main difference is that `MuseUnleashed` replaces most manual steps with a friendly app while tightening safety and isolation:
 
 | Area | Previous `MuseForWindows` (guide-first) | `MuseUnleashed` (installer & Companion App) |
 |---|---|---|
@@ -39,8 +39,8 @@ This project grew out of the older [MuseForWindows](https://github.com/will09561
 
 **Which one should I pick?**
 - **New user?** Pick **`MuseUnleashed`** — download `MuseUnleashed-Setup.exe` below and let the wizard handle the heavy lifting.
-- **Already using the older `MuseForWindows`?** Keep going if it works well for you, or run `MuseUnleashed-Setup.exe` anytime to migrate in place while keeping your folder, files, and existing password.
-- **Prefer inspecting and running every step manually from source?** The previous `MuseForWindows` repository remains available unchanged.
+- **Already using the older `MuseForWindows`?** Keep going if it works well for you, or run `MuseUnleashed-Setup.exe` anytime to upgrade in place. It keeps your folder, files, settings, and password, so Muse stays connected, and moves old files that are no longer used into a backup folder. Afterwards, give Muse the link to this repository so it follows the new instructions.
+- **Prefer inspecting and running every step manually from source?** The previous `MuseForWindows` repository remains available.
 
 ## What you need
 

@@ -116,9 +116,11 @@ namespace MuseUnleashedSetup
         public event Action<string, string, string> StepChanged; // stepId, status, detail
         public event Action<string> LogLine;
 
+        internal static string TestLogFolder = null; // Tests must not write into the log of a real installation.
+
         public InstallEngine()
         {
-            string appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string appData = TestLogFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             string dir = Path.Combine(string.IsNullOrEmpty(appData) ? Path.GetTempPath() : appData, "MuseUnleashed");
             try { Directory.CreateDirectory(dir); } catch { }
             primaryLogPath = Path.Combine(dir, "install.log");
@@ -581,7 +583,7 @@ namespace MuseUnleashedSetup
                 }
                 else
                 {
-                    EnsureVenvAndJupyter(pythonExe, venvDir, opt.InteractiveUserProfile);
+                    EnsureVenvAndJupyter(pythonExe, venvDir);
                     ReportStep(outcome, "venv_jupyter", "Isolated Python venv & JupyterLab", "PASS", "Isolated venv and native python3 kernelspec ready.");
                 }
                 saveCheckpointStep("venv_jupyter", true);
@@ -590,140 +592,7 @@ namespace MuseUnleashedSetup
                 saveCheckpointStep("password", false);
                 ReportStep(outcome, "password", "Locked Jupyter password & isolated config", "RUN", "Configuring password and isolated JupyterConfig...");
                 string pwFile = Path.Combine(trayDir, "jupyter-password.txt");
-                string isolatedJson = Path.Combine(configDir, "jupyter_server_config.json");
-                string legacyJupyterJson = !string.IsNullOrEmpty(opt.InteractiveUserProfile)
-                    ? Path.Combine(opt.InteractiveUserProfile, @".jupyter\jupyter_server_config.json")
-                    : "";
-                bool needGeneratePw = (effectiveAction == SetupAction.FreshInstall ||
-                    effectiveAction == SetupAction.FreshOverwrite ||
-                    effectiveAction == SetupAction.RotatePassword);
-                string activePassword = "";
-                string pwStepSummary = "";
-                bool reusedResumedPassword = false;
-
-                if (isResume && needGeneratePw && prevCompleted.Contains("password") && File.Exists(pwFile) && File.Exists(isolatedJson))
-                {
-                    try
-                    {
-                        string existingPw = File.ReadAllText(pwFile, Encoding.UTF8).TrimStart('\uFEFF').Trim();
-                        if (existingPw.Length >= 32)
-                        {
-                            WritePasswordFileStrictAcl(pwFile, existingPw, opt.InteractiveUserSid);
-                            VerifyPasswordHashMatches(venvDir, configDir, pwFile);
-                            activePassword = existingPw;
-                            outcome.PasswordIsLocked = true;
-                            outcome.PasswordPreservedWithoutPlaintext = false;
-                            outcome.PasswordStatusNote = "";
-                            pwStepSummary = "Verified previously generated 36-char locked password (resumed).";
-                            reusedResumedPassword = true;
-                        }
-                    }
-                    catch (Exception resPwEx)
-                    {
-                        Log("Could not reuse previous resumed password (" + MaskSecrets(resPwEx.Message) + "); generating a fresh locked password.");
-                        reusedResumedPassword = false;
-                    }
-                }
-
-                if (!reusedResumedPassword && needGeneratePw)
-                {
-                    activePassword = GenerateLockedPassword(36);
-                    outcome.PasswordIsLocked = true;
-                    outcome.PasswordPreservedWithoutPlaintext = false;
-                    outcome.PasswordStatusNote = "";
-                    WritePasswordFileStrictAcl(pwFile, activePassword, opt.InteractiveUserSid);
-                    RunBuildJupyterConfig(venvDir, configDir, opt.Mode, activePassword, false, null, false);
-                    VerifyPasswordHashMatches(venvDir, configDir, pwFile);
-                    pwStepSummary = "Generated 36-char locked password and verified hash match.";
-                }
-                else if (!reusedResumedPassword)
-                {
-                    // Update / Repair / SwitchMode / legacy migration: NEVER silently regenerate a password!
-                    bool hasPwFile = File.Exists(pwFile);
-                    bool hasIsolated = File.Exists(isolatedJson);
-                    bool hasLegacyJson = !string.IsNullOrEmpty(legacyJupyterJson) && File.Exists(legacyJupyterJson);
-
-                    if (hasPwFile)
-                    {
-                        activePassword = File.ReadAllText(pwFile, Encoding.UTF8).TrimStart('\uFEFF').Trim();
-                        if (string.IsNullOrEmpty(activePassword))
-                            throw new InvalidOperationException("Existing jupyter-password.txt is empty. Re-run Setup and choose Reset Connection Password explicitly.");
-                        outcome.PasswordIsLocked = activePassword.Length >= 32;
-                        outcome.PasswordPreservedWithoutPlaintext = false;
-                        WritePasswordFileStrictAcl(pwFile, activePassword, opt.InteractiveUserSid);
-                        if (hasIsolated)
-                        {
-                            try
-                            {
-                                RunBuildJupyterConfig(venvDir, configDir, opt.Mode, null, true, hasLegacyJson ? legacyJupyterJson : null, false);
-                            }
-                            catch (Exception isoEx)
-                            {
-                                Log("Isolated jupyter_server_config.json did not contain a valid hash (" + isoEx.Message + "); rebuilding hash from preserved jupyter-password.txt.");
-                                RunBuildJupyterConfig(venvDir, configDir, opt.Mode, activePassword, false, null, true);
-                            }
-                        }
-                        else if (hasLegacyJson)
-                        {
-                            try
-                            {
-                                RunBuildJupyterConfig(venvDir, configDir, opt.Mode, null, false, legacyJupyterJson, false);
-                            }
-                            catch (Exception impEx)
-                            {
-                                Log("Legacy ~/.jupyter/jupyter_server_config.json did not contain an importable hash (" + impEx.Message + "); hashing preserved jupyter-password.txt.");
-                                RunBuildJupyterConfig(venvDir, configDir, opt.Mode, activePassword, false, null, true);
-                            }
-                        }
-                        else
-                        {
-                            RunBuildJupyterConfig(venvDir, configDir, opt.Mode, activePassword, false, null, true);
-                        }
-                        VerifyPasswordHashMatches(venvDir, configDir, pwFile);
-                        if (!outcome.PasswordIsLocked)
-                        {
-                            outcome.PasswordStatusNote =
-                                "Preserved existing legacy password (<32 chars) — it is NOT installer-locked. " +
-                                "Cloud login remains connected; choose Reset Connection Password anytime to upgrade to a 36-char locked password.";
-                            Log("WARNING: " + outcome.PasswordStatusNote);
-                            pwStepSummary = outcome.PasswordStatusNote;
-                        }
-                        else
-                        {
-                            outcome.PasswordStatusNote = "";
-                            pwStepSummary = "Preserved existing locked password and verified hash match.";
-                        }
-                    }
-                    else
-                    {
-                        // PC plaintext jupyter-password.txt was removed (e.g. intentionally deleted after Cloud Handoff,
-                        // or legacy install storing only a hash in ~/.jupyter/jupyter_server_config.json).
-                        activePassword = "";
-                        outcome.PasswordIsLocked = false;
-                        outcome.PasswordPreservedWithoutPlaintext = true;
-                        if (hasIsolated)
-                        {
-                            RunBuildJupyterConfig(venvDir, configDir, opt.Mode, null, true, hasLegacyJson ? legacyJupyterJson : null, false);
-                        }
-                        else if (hasLegacyJson)
-                        {
-                            RunBuildJupyterConfig(venvDir, configDir, opt.Mode, null, false, legacyJupyterJson, false);
-                        }
-                        else
-                        {
-                            throw new InvalidOperationException(
-                                "No existing Jupyter password hash found in isolated JupyterConfig or legacy ~/.jupyter/jupyter_server_config.json, " +
-                                "and PC jupyter-password.txt is absent. Setup refuses to silently generate a new password that could disconnect cloud Muse. " +
-                                "Re-run Setup and explicitly choose Reset Connection Password to generate a new 36-char locked password.");
-                        }
-                        outcome.PasswordStatusNote =
-                            "Preserved existing Jupyter password hash while PC plaintext jupyter-password.txt is absent " +
-                            "(not installer-locked; cloud login remains connected). Re-run Setup and choose Reset Connection Password anytime to generate a new 36-char locked password.";
-                        Log("INFO: " + outcome.PasswordStatusNote);
-                        pwStepSummary = outcome.PasswordStatusNote;
-                    }
-                }
-                outcome.GeneratedOrCurrentPassword = activePassword;
+                string pwStepSummary = SetUpPassword(opt, effectiveAction, isResume && prevCompleted.Contains("password"), installRoot, trayDir, configDir, venvDir, outcome);
                 // Write PC jupyter/config.json (schema v2)
                 WritePcJupyterConfig(installRoot, tsIp, pwFile, opt.Port, opt.Mode);
                 ReportStep(outcome, "password", "Locked Jupyter password & isolated config", "PASS", pwStepSummary);
@@ -733,6 +602,8 @@ namespace MuseUnleashedSetup
                 saveCheckpointStep("tray_and_acl", false);
                 ReportStep(outcome, "tray_and_acl", "Tray deployment, settings v2, and strict ACLs", "RUN", "Stopping running Tray if needed and deploying Tray...");
                 StopRunningBridgeForUpdate(installRoot);
+                // Failures of the version before would keep the new one from starting Jupyter again by itself.
+                TryDeleteFile(Path.Combine(trayDir, "failure_budget.json"));
                 string trayBuildMethod;
                 if (isResume && prevCompleted.Contains("tray_and_acl") &&
                     IsPayloadDeployedForCurrentCommit(installRoot) &&
@@ -747,7 +618,7 @@ namespace MuseUnleashedSetup
                 if (opt.Mode == "sandbox") Directory.CreateDirectory(sandboxDir);
                 WriteOrMergeTraySettings(installRoot, trayDir, opt, sandboxDir);
                 CreateStartMenuShortcut(installRoot, opt.InteractiveUserProfile, opt.Mode);
-                CleanupLegacyLaunchers(opt.InteractiveUserProfile);
+                CleanupLegacyLaunchers(opt.InteractiveUserProfile, opt.InteractiveUserSid);
                 ApplyStrictInstallAcls(installRoot, trayDir, configDir, venvDir, opt.Mode, opt.InteractiveUserSid);
                 if (File.Exists(pwFile))
                     ApplyPasswordFileStrictAcl(pwFile, opt.InteractiveUserSid);
@@ -799,6 +670,8 @@ namespace MuseUnleashedSetup
                     SetupCheckpointStore.Clear(opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, installRoot, opt.PreviousInstallRootToClean);
                 }
                 outcome.Success = true;
+                // Last, because going back to the old version after a failure needs all of these files.
+                if (!string.IsNullOrEmpty(outcome.BackupDir)) RetireOldVersion(installRoot, venvDir, outcome.BackupDir, opt);
             }
             catch (Exception ex)
             {
@@ -887,6 +760,7 @@ namespace MuseUnleashedSetup
                 Path.Combine(trayDir, "MuseBridgeTray.exe"),
                 Path.Combine(trayDir, "jupyter-password.txt"),
                 Path.Combine(trayDir, "install-state.json"),
+                Path.Combine(trayDir, "failure_budget.json"),
                 Path.Combine(installRoot, @"jupyter\config.json"),
                 Path.Combine(installRoot, @"MuseBridge\JupyterConfig\jupyter_server_config.json"),
                 Path.Combine(installRoot, @"MuseBridge\JupyterConfig\jupyter_server_config.py")
@@ -983,11 +857,10 @@ namespace MuseUnleashedSetup
                     Directory.CreateDirectory(Path.GetDirectoryName(dst));
                     File.Copy(file, dst, true);
                 }
-                // If RotatePassword created a new jupyter-password.txt that did not exist before, remove it.
+                // Remove a jupyter-password.txt that did not exist before.
                 string pwFileCheck = Path.Combine(trayDir, "jupyter-password.txt");
                 string backupPwFile = Path.Combine(backupDir, @"MuseBridge\Tray\jupyter-password.txt");
-                if (currentOpt != null && currentOpt.Action == SetupAction.RotatePassword &&
-                    !File.Exists(backupPwFile) && File.Exists(pwFileCheck))
+                if (!File.Exists(backupPwFile) && File.Exists(pwFileCheck))
                 {
                     try { File.Delete(pwFileCheck); } catch { }
                 }
@@ -1326,7 +1199,7 @@ namespace MuseUnleashedSetup
 
         static bool Is(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
 
-        string EnsureTailscaleReady()
+        internal virtual string EnsureTailscaleReady()
         {
             string tsExe = @"C:\Program Files\Tailscale\tailscale.exe";
             string dummy;
@@ -1412,11 +1285,86 @@ namespace MuseUnleashedSetup
             throw new InvalidOperationException("Tailscale is not connected or did not return a 100.64.0.0/10 IPv4 address. Sign in to Tailscale and re-run Setup.");
         }
 
-        void EnsureVenvAndJupyter(string pythonExe, string venvDir, string userProfile)
+        // ==================== UPGRADING THE OLDER MuseForWindows ====================
+        // The older project was installed by hand. Since December 25, 2026 it keeps the settings of its Jupyter
+        // here, before that they were in the user's own .jupyter folder.
+        const string OldJupyterHome = @"MuseBridge\Tray\jupyter-home";
+
+        internal static bool HasPasswordHash(string settingsFile)
+        {
+            try
+            {
+                Dictionary<string, object> all = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(settingsFile, Encoding.UTF8).TrimStart('\uFEFF')) as Dictionary<string, object>;
+                if (all == null) return false;
+                foreach (string[] place in new string[][] {
+                    new string[] { "IdentityProvider", "hashed_password" }, new string[] { "PasswordIdentityProvider", "hashed_password" },
+                    new string[] { "ServerApp", "password" }, new string[] { "NotebookApp", "password" } })
+                {
+                    object section, value;
+                    Dictionary<string, object> d = all.TryGetValue(place[0], out section) ? section as Dictionary<string, object> : null;
+                    if (d != null && d.TryGetValue(place[1], out value) && !string.IsNullOrEmpty(value as string)) return true;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            return false;
+        }
+
+        // The settings file with the password that the old version's Jupyter used, or "". The order is the one
+        // the old version followed itself. The user's own .jupyter folder can hold another password.
+        internal static string FindOldPasswordSettings(string installRoot, string userProfile)
+        {
+            List<string> places = new List<string> { Path.Combine(installRoot, OldJupyterHome, @"config\jupyter_server_config.json") };
+            if (!string.IsNullOrEmpty(userProfile)) places.Add(Path.Combine(userProfile, @".jupyter\jupyter_server_config.json"));
+            foreach (string file in places)
+                if (File.Exists(file) && HasPasswordHash(file)) return file;
+            return "";
+        }
+
+        // The old version let the user keep jupyter-password.txt anywhere and noted the place in config.json.
+        internal static string ReadPasswordKeptElsewhere(string installRoot)
+        {
+            try
+            {
+                Dictionary<string, object> config = new JavaScriptSerializer().DeserializeObject(
+                    File.ReadAllText(Path.Combine(installRoot, @"jupyter\config.json"), Encoding.UTF8).TrimStart('\uFEFF')) as Dictionary<string, object>;
+                object value;
+                string file = config != null && config.TryGetValue("password_file", out value) ? Environment.ExpandEnvironmentVariables((value as string ?? "").Trim()) : "";
+                if (file.Length > 0 && Path.IsPathRooted(file) && File.Exists(file) && new FileInfo(file).Length < 4096)
+                    return File.ReadAllText(file, Encoding.UTF8).TrimStart('\uFEFF').Trim();
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (NotSupportedException) { }
+            return "";
+        }
+
+        // Puts away what only the old version used. The new version already works by now, so a problem here is
+        // noted and nothing more.
+        void RetireOldVersion(string installRoot, string venvDir, string backupDir, InstallOptions opt)
+        {
+            ProgramResult r = HiddenProgram.Run(Path.Combine(venvDir, @"Scripts\python.exe"),
+                "\"" + Path.Combine(installRoot, @"scripts\retire-old-version.py") + "\" --install-root \"" + installRoot + "\" --backup \"" + backupDir +
+                "\" --user-profile \"" + (opt.InteractiveUserProfile ?? "").TrimEnd('\\') + "\" --user-sid \"" + opt.InteractiveUserSid + "\"", 60000);
+            foreach (string line in (r.Output + r.Errors).Split('\n'))
+                if (line.Trim().Length > 0) Log("Old version: " + line.Trim());
+            if (r.ExitCode != 0) Log("Old version: some files may still be there (exit " + r.ExitCode + ")");
+        }
+
+        internal virtual void EnsureVenvAndJupyter(string pythonExe, string venvDir)
         {
             string venvPy = Path.Combine(venvDir, @"Scripts\python.exe");
             string venvJup = Path.Combine(venvDir, @"Scripts\jupyter.exe");
             string outText;
+            if (File.Exists(venvPy) && RunHidden(venvPy, "-c \"import sys\"", 30000, out outText, null) != 0)
+            {
+                Log("The Python that jupyter-env was made from is gone; making a new environment. " + outText.Trim());
+                TryDeleteDir(venvDir);
+            }
             if (!File.Exists(venvPy))
             {
                 int rc = RunHidden(pythonExe, "-m venv \"" + venvDir + "\"", 180000, out outText, null);
@@ -1426,26 +1374,13 @@ namespace MuseUnleashedSetup
             int rcPip = RunHidden(venvPy, "-m pip install --quiet --upgrade pip", 240000, out outText, null);
             if (rcPip != 0) Log("pip upgrade warning (non-fatal): " + outText);
 
-            int rcJ = RunHidden(venvPy, "-m pip install --quiet jupyterlab ipykernel", 600000, out outText, null);
+            int rcJ = RunHidden(venvPy, "-m pip install --quiet \"jupyterlab>=4\" ipykernel", 600000, out outText, null);
             if (rcJ != 0 || !File.Exists(venvJup))
                 throw new InvalidOperationException("Failed to install jupyterlab/ipykernel in venv: " + outText);
 
             int rcK = RunHidden(venvPy, "-m ipykernel install --prefix \"" + venvDir + "\" --name python3", 60000, out outText, null);
             if (rcK != 0)
                 throw new InvalidOperationException("Failed to register native python3 kernelspec: " + outText);
-
-            // Move any shadowing user-level kernelspec out of %APPDATA%\jupyter\kernels\python3
-            if (!string.IsNullOrEmpty(userProfile))
-            {
-                string shadow = Path.Combine(userProfile, @"AppData\Roaming\jupyter\kernels\python3");
-                string bak = Path.Combine(userProfile, @"AppData\Roaming\jupyter\python3-kernelspec.bak");
-                if (Directory.Exists(shadow))
-                {
-                    if (Directory.Exists(bak)) bak = bak + "-" + DateTime.Now.ToString("yyyyMMddHHmmss");
-                    Directory.Move(shadow, bak);
-                    Log("Moved shadowing user kernelspec to " + bak);
-                }
-            }
         }
 
         void RunBuildJupyterConfig(string venvDir, string configDir, string mode, string plaintextPassword, bool preserveHash, string importHashFrom, bool allowLegacyShort)
@@ -1472,16 +1407,172 @@ namespace MuseUnleashedSetup
                 throw new InvalidOperationException("Failed to build isolated JupyterConfig: " + outText);
         }
 
+        // Makes a new password, or keeps the one that is in use. Returns what to tell in the log.
+        string SetUpPassword(InstallOptions opt, SetupAction effectiveAction, bool resumed, string installRoot, string trayDir, string configDir, string venvDir, InstallOutcome outcome)
+        {
+            string pwFile = Path.Combine(trayDir, "jupyter-password.txt");
+            string isolatedJson = Path.Combine(configDir, "jupyter_server_config.json");
+            string legacyJupyterJson = FindOldPasswordSettings(installRoot, opt.InteractiveUserProfile);
+            bool needGeneratePw = (effectiveAction == SetupAction.FreshInstall ||
+                effectiveAction == SetupAction.FreshOverwrite ||
+                effectiveAction == SetupAction.RotatePassword);
+            string activePassword = "";
+            string pwStepSummary = "";
+            bool reusedResumedPassword = false;
+
+            if (resumed && needGeneratePw && File.Exists(pwFile) && File.Exists(isolatedJson))
+            {
+                try
+                {
+                    string existingPw = File.ReadAllText(pwFile, Encoding.UTF8).TrimStart('\uFEFF').Trim();
+                    if (existingPw.Length >= 32)
+                    {
+                        WritePasswordFileStrictAcl(pwFile, existingPw, opt.InteractiveUserSid);
+                        VerifyPasswordHashMatches(venvDir, configDir, pwFile);
+                        activePassword = existingPw;
+                        outcome.PasswordIsLocked = true;
+                        outcome.PasswordPreservedWithoutPlaintext = false;
+                        outcome.PasswordStatusNote = "";
+                        pwStepSummary = "Verified previously generated 36-char locked password (resumed).";
+                        reusedResumedPassword = true;
+                    }
+                }
+                catch (Exception resPwEx)
+                {
+                    Log("Could not reuse previous resumed password (" + MaskSecrets(resPwEx.Message) + "); generating a fresh locked password.");
+                    reusedResumedPassword = false;
+                }
+            }
+
+            if (!reusedResumedPassword && needGeneratePw)
+            {
+                activePassword = GenerateLockedPassword(36);
+                outcome.PasswordIsLocked = true;
+                outcome.PasswordPreservedWithoutPlaintext = false;
+                outcome.PasswordStatusNote = "";
+                WritePasswordFileStrictAcl(pwFile, activePassword, opt.InteractiveUserSid);
+                RunBuildJupyterConfig(venvDir, configDir, opt.Mode, activePassword, false, null, false);
+                VerifyPasswordHashMatches(venvDir, configDir, pwFile);
+                pwStepSummary = "Generated 36-char locked password and verified hash match.";
+            }
+            else if (!reusedResumedPassword)
+            {
+                // Update / Repair / SwitchMode / legacy migration: NEVER silently regenerate a password!
+                bool hasLegacyJson = legacyJupyterJson.Length > 0;
+                // An upgrade that failed earlier may have left our settings next to the old version, which went on
+                // working and may have got another password since.
+                bool hasIsolated = File.Exists(isolatedJson) && !(hasLegacyJson && Preflight.IsOldVersion(installRoot));
+                if (!File.Exists(pwFile) && !hasIsolated)
+                {
+                    string elsewhere = ReadPasswordKeptElsewhere(installRoot);
+                    if (elsewhere.Length > 0) WritePasswordFileStrictAcl(pwFile, elsewhere, opt.InteractiveUserSid);
+                }
+                if (File.Exists(pwFile) && !hasIsolated && hasLegacyJson)
+                {
+                    // The old Jupyter used the hash, so that is the password Muse knows. A file that does not
+                    // match was left over from an earlier password.
+                    RunBuildJupyterConfig(venvDir, configDir, opt.Mode, null, false, legacyJupyterJson, false);
+                    hasIsolated = true;
+                    if (!PasswordHashMatches(venvDir, configDir, pwFile))
+                    {
+                        Log("jupyter-password.txt does not belong to the password that is in use; it stays in the backup only.");
+                        File.Delete(pwFile);
+                    }
+                }
+                bool hasPwFile = File.Exists(pwFile);
+
+                if (hasPwFile)
+                {
+                    activePassword = File.ReadAllText(pwFile, Encoding.UTF8).TrimStart('\uFEFF').Trim();
+                    if (string.IsNullOrEmpty(activePassword))
+                        throw new InvalidOperationException("Existing jupyter-password.txt is empty. Re-run Setup and choose Reset Connection Password explicitly.");
+                    outcome.PasswordIsLocked = activePassword.Length >= 32;
+                    outcome.PasswordPreservedWithoutPlaintext = false;
+                    WritePasswordFileStrictAcl(pwFile, activePassword, opt.InteractiveUserSid);
+                    if (hasIsolated)
+                    {
+                        try
+                        {
+                            RunBuildJupyterConfig(venvDir, configDir, opt.Mode, null, true, hasLegacyJson ? legacyJupyterJson : null, false);
+                        }
+                        catch (Exception isoEx)
+                        {
+                            Log("Isolated jupyter_server_config.json did not contain a valid hash (" + isoEx.Message + "); rebuilding hash from preserved jupyter-password.txt.");
+                            RunBuildJupyterConfig(venvDir, configDir, opt.Mode, activePassword, false, null, true);
+                        }
+                    }
+                    else
+                    {
+                        RunBuildJupyterConfig(venvDir, configDir, opt.Mode, activePassword, false, null, true);
+                    }
+                    VerifyPasswordHashMatches(venvDir, configDir, pwFile);
+                    if (!outcome.PasswordIsLocked)
+                    {
+                        outcome.PasswordStatusNote =
+                            "Preserved existing legacy password (<32 chars) — it is NOT installer-locked. " +
+                            "Cloud login remains connected; choose Reset Connection Password anytime to upgrade to a 36-char locked password.";
+                        Log("WARNING: " + outcome.PasswordStatusNote);
+                        pwStepSummary = outcome.PasswordStatusNote;
+                    }
+                    else
+                    {
+                        outcome.PasswordStatusNote = "";
+                        pwStepSummary = "Preserved existing locked password and verified hash match.";
+                    }
+                }
+                else
+                {
+                    // PC plaintext jupyter-password.txt was removed (e.g. intentionally deleted after Cloud Handoff,
+                    // or legacy install storing only a hash in ~/.jupyter/jupyter_server_config.json).
+                    activePassword = "";
+                    outcome.PasswordIsLocked = false;
+                    outcome.PasswordPreservedWithoutPlaintext = true;
+                    if (hasIsolated)
+                    {
+                        RunBuildJupyterConfig(venvDir, configDir, opt.Mode, null, true, hasLegacyJson ? legacyJupyterJson : null, false);
+                    }
+                    else if (hasLegacyJson)
+                    {
+                        RunBuildJupyterConfig(venvDir, configDir, opt.Mode, null, false, legacyJupyterJson, false);
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException(
+                            "No existing Jupyter password hash found in isolated JupyterConfig or legacy ~/.jupyter/jupyter_server_config.json, " +
+                            "and PC jupyter-password.txt is absent. Setup refuses to silently generate a new password that could disconnect cloud Muse. " +
+                            "Re-run Setup and explicitly choose Reset Connection Password to generate a new 36-char locked password.");
+                    }
+                    outcome.PasswordStatusNote =
+                        "Preserved existing Jupyter password hash while PC plaintext jupyter-password.txt is absent " +
+                        "(not installer-locked; cloud login remains connected). Re-run Setup and choose Reset Connection Password anytime to generate a new 36-char locked password.";
+                    Log("INFO: " + outcome.PasswordStatusNote);
+                    pwStepSummary = outcome.PasswordStatusNote;
+                }
+            }
+            outcome.GeneratedOrCurrentPassword = activePassword;
+            return pwStepSummary;
+        }
+
+        static ProgramResult CheckPasswordHash(string venvDir, string configDir, string pwFile)
+        {
+            return HiddenProgram.Run(Path.Combine(venvDir, @"Scripts\python.exe"),
+                "\"" + Path.Combine(configDir, "build_jupyter_config.py") + "\" --config-dir \"" + configDir + "\" --mode full --verify-password-file \"" + pwFile + "\"", 30000);
+        }
+
         void VerifyPasswordHashMatches(string venvDir, string configDir, string pwFile)
         {
-            string venvPy = Path.Combine(venvDir, @"Scripts\python.exe");
-            string builder = Path.Combine(configDir, "build_jupyter_config.py");
-            string outText;
-            int rc = RunHidden(venvPy,
-                "\"" + builder + "\" --config-dir \"" + configDir + "\" --mode full --verify-password-file \"" + pwFile + "\"",
-                30000, out outText, null);
-            if (rc != 0)
-                throw new InvalidOperationException("Jupyter password hash verification failed: " + outText);
+            ProgramResult r = CheckPasswordHash(venvDir, configDir, pwFile);
+            if (r.ExitCode != 0)
+                throw new InvalidOperationException("Jupyter password hash verification failed: " + r.Output + r.Errors);
+        }
+
+        // Only "does not match" is an answer here. Anything else means that the check itself did not work.
+        static bool PasswordHashMatches(string venvDir, string configDir, string pwFile)
+        {
+            ProgramResult r = CheckPasswordHash(venvDir, configDir, pwFile);
+            if (r.ExitCode == 0) return true;
+            if (r.Errors.Contains("does not match")) return false;
+            throw new InvalidOperationException("Could not check the Jupyter password: " + r.Errors);
         }
 
         static SecurityIdentifier TryParseSid(string sid)
@@ -1710,7 +1801,7 @@ namespace MuseUnleashedSetup
 
         // Stops the app first, because it would start Jupyter again, and then everything that runs from the
         // Python environment of this installation.
-        void StopRunningBridgeForUpdate(string installRoot)
+        internal virtual void StopRunningBridgeForUpdate(string installRoot)
         {
             foreach (Process p in Process.GetProcessesByName("MuseBridgeTray")) StopProcess(p);
             string venv = Path.Combine(installRoot, "jupyter-env");
@@ -1914,6 +2005,8 @@ namespace MuseUnleashedSetup
                 }
                 catch { d = new Dictionary<string, object>(); }
             }
+            // The old version could be told to use a Jupyter somewhere else. Setup has just prepared our own.
+            if (!d.ContainsKey("SchemaVersion")) d.Remove("JupyterExe");
             d["SchemaVersion"] = 2;
             d["UserProfile"] = opt.InteractiveUserProfile;
             d["Mode"] = opt.Mode;
@@ -2056,14 +2149,38 @@ namespace MuseUnleashedSetup
             CreateShortcutFile(lnk, target, Path.GetDirectoryName(target), "Start MuseUnleashed Tray (MuseBridge)", mode, "--show");
         }
 
-        void CleanupLegacyLaunchers(string userProfile)
+        // Where a user's Desktop really is. OneDrive often moves it, and this program may run as somebody else.
+        internal static string DesktopOf(string userProfile, string userSid)
+        {
+            try
+            {
+                // Only when both belong together. Otherwise files of somebody else could be deleted.
+                if (!Is((Preflight.ReadProfilePathForSid(userSid) ?? "").TrimEnd('\\'), userProfile.TrimEnd('\\'))) return Path.Combine(userProfile, "Desktop");
+                using (RegistryKey folders = Registry.Users.OpenSubKey(userSid + @"\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"))
+                {
+                    string path = folders != null ? folders.GetValue("Desktop", "", RegistryValueOptions.DoNotExpandEnvironmentNames) as string : null;
+                    if (!string.IsNullOrEmpty(path))
+                    {
+                        int at = path.IndexOf("%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+                        if (at >= 0) path = path.Remove(at, 13).Insert(at, userProfile);
+                        if (path.IndexOf('%') < 0 && Path.IsPathRooted(path)) return path;
+                    }
+                }
+            }
+            catch (System.Security.SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (IOException) { }
+            return Path.Combine(userProfile, "Desktop");
+        }
+
+        void CleanupLegacyLaunchers(string userProfile, string userSid)
         {
             if (string.IsNullOrEmpty(userProfile)) return;
             try
             {
                 string startupLnk = Path.Combine(userProfile, @"AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\MuseBridge.lnk");
                 if (File.Exists(startupLnk)) { File.Delete(startupLnk); Log("Removed legacy Startup MuseBridge.lnk"); }
-                string desktop = Path.Combine(userProfile, "Desktop");
+                string desktop = DesktopOf(userProfile, userSid);
                 foreach (string name in new string[] { "Start MuseBridge.bat", "\u555f\u52d5 MuseBridge.bat" })
                 {
                     string f = Path.Combine(desktop, name);
@@ -2073,7 +2190,7 @@ namespace MuseUnleashedSetup
             catch { }
         }
 
-        void ConfigureAndVerifyFirewallRules(int port)
+        internal virtual void ConfigureAndVerifyFirewallRules(int port)
         {
             string ps =
                 "$ErrorActionPreference = 'Stop'; " +
@@ -2091,7 +2208,7 @@ namespace MuseUnleashedSetup
                 throw new InvalidOperationException("Failed to create/verify firewall rules: " + outText);
         }
 
-        void ConfigureAndVerifyScheduledTasks(string trayDir, InstallOptions opt)
+        internal virtual void ConfigureAndVerifyScheduledTasks(string trayDir, InstallOptions opt)
         {
             string trayExe = Path.Combine(trayDir, "MuseBridgeTray.exe").Replace("'", "''");
             string userId = (string.IsNullOrEmpty(opt.InteractiveUser) ? Environment.UserName : opt.InteractiveUser).Replace("'", "''");
@@ -2127,7 +2244,7 @@ namespace MuseUnleashedSetup
                 throw new InvalidOperationException("Failed to register scheduled tasks: " + outText);
         }
 
-        void StartBridgeAndVerify(string installRoot, string venvDir, string tsIp, int port)
+        internal virtual void StartBridgeAndVerify(string installRoot, string venvDir, string tsIp, int port)
         {
             string outText;
             // Launch Tray via scheduled task MuseBridge-Login so sandbox runs strictly Limited!
@@ -2263,7 +2380,7 @@ namespace MuseUnleashedSetup
                     string smDir = Path.Combine(opt.InteractiveUserProfile, @"AppData\Roaming\Microsoft\Windows\Start Menu\Programs\MuseUnleashed");
                     TryDeleteDir(smDir);
                 }
-                CleanupLegacyLaunchers(opt.InteractiveUserProfile);
+                CleanupLegacyLaunchers(opt.InteractiveUserProfile, opt.InteractiveUserSid);
 
                 List<string> toDelete = new List<string>();
                 if (opt.RemoveRuntimeData)

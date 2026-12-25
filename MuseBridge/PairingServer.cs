@@ -136,16 +136,17 @@ namespace MuseUi
             if (listener == null)
                 throw new InvalidOperationException("Could not open the pairing port on " + address + ": " + (problem != null ? problem.Message : "unknown"));
 
+            string rule = "not managed";
             if (manageFirewall)
             {
-                TemporaryFirewallRule.Add(ListenPort);
-                firewallRuleAdded = true;
+                firewallRuleAdded = true; // Also after a failure, so that closing cleans up in any case.
+                rule = TemporaryFirewallRule.Add(ListenPort) ? "added" : "could not be added";
             }
             expiryTimer = new Timer(delegate { Expire(); }, null, Math.Max(1000, (int)(expiresUtc - DateTime.UtcNow).TotalMilliseconds), Timeout.Infinite);
             Thread accept = new Thread(AcceptLoop);
             accept.IsBackground = true;
             accept.Start();
-            Log("Pairing opened on " + address + ":" + ListenPort + " (Tailscale only, firewall rule " + (firewallRuleAdded ? "added" : "not managed") + ")");
+            Log("Pairing opened on " + address + ":" + ListenPort + " (Tailscale only, firewall rule " + rule + ")");
         }
 
         void Expire()
@@ -458,16 +459,17 @@ namespace MuseUi
         }
 
         // netsh answers at once and PowerShell takes seconds, so PowerShell only steps in when netsh failed.
-        public static void Add(int port)
+        public static bool Add(int port)
         {
             lock (gate)
             {
                 Remove();
                 HiddenProgram.Run(WinTools.InSystem("netsh.exe"), "advfirewall firewall add rule name=\"" + Name +
                     "\" dir=in action=allow protocol=TCP localport=" + port + " remoteip=100.64.0.0/10 profile=any", 15000);
-                if (Exists() == true) return;
+                if (Exists() == true) return true;
                 PowerShell("New-NetFirewallRule -DisplayName '" + Name + "' -Direction Inbound -LocalPort " + port +
                     " -Protocol TCP -RemoteAddress '100.64.0.0/10' -Action Allow -Profile Any | Out-Null");
+                return Exists() == true;
             }
         }
 

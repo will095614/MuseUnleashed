@@ -243,6 +243,13 @@ namespace MuseUnleashedSetup
             left.Leftovers.Add(@"C:\MuseUnleashed\jupyter-env");
             form.TestOpenPage(WizardPage.Finish, SetupAction.Uninstall, left);
             Page("7_finish_leftover");
+            // The older project with a short password: the most that this page ever shows after an upgrade.
+            PreflightReport old = InstalledPc();
+            old.IsLegacyMuseForWindows = true;
+            old.ExistingInstallRoot = @"C:\MuseForWindows";
+            Open(old);
+            form.TestOpenPage(WizardPage.Finish, SetupAction.Update, new InstallOutcome { Success = true, PasswordStatusNote = "x", LogPath = LogFile });
+            Page("7_finish_upgraded");
         }
 
         static void Unfinished()
