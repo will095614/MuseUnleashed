@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the command history: masking rules (Python and C#), the log writer, the C# reader,
 and an end-to-end run against a real JupyterLab server when one is available."""
+import http.cookiejar
 import json
 import os
 import shutil
@@ -20,6 +21,9 @@ sys.path.insert(0, CONFIG_SRC)
 import build_jupyter_config  # noqa: E402
 import command_log  # noqa: E402
 import text_mask  # noqa: E402
+
+sys.path.insert(0, os.path.join(REPO_ROOT, "jupyter"))
+import driver  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cs_tools import HAS_CSC, NO_WIN, compile_cs, repo, write_cs  # noqa: E402
@@ -322,6 +326,17 @@ namespace MuseBridgeTray { static class ReadDriver { static int Main(string[] a)
                 json.dump({"state": "recording", "pid": pid, "started_at": "2026-01-01T00:00:00Z", "error": ""}, f)
             self.assertEqual(self._run("read", self.dir, "up")["health"], "NotStarted", pid)
 
+    def test_long_commands_do_not_push_older_ones_off_the_list(self):
+        w = command_log.CommandLogWriter(self.dir)
+        w.begin()
+        for i in range(12):
+            w.command_started("id%d" % i, "k", "", "# number %d\n" % i + "x = 1\n" * 16000)
+            w.command_finished("id%d" % i, "ok", None, 0.1)
+        self.assertGreater(os.path.getsize(w.path), 1024 * 1024)
+        rows = self._run("read", self.dir, "down")["rows"]
+        self.assertEqual([r["id"] for r in rows], ["id%d" % i for i in range(11, -1, -1)])
+        self.assertEqual({r["status"] for r in rows}, {"ok"})
+
     def test_shows_at_most_500_and_stays_quick_with_a_full_log(self):
         w = command_log.CommandLogWriter(self.dir)
         w.begin()
@@ -451,7 +466,23 @@ class LiveJupyterTests(unittest.TestCase):
         r = subprocess.run([JUPYTER_PY, client, base, token], capture_output=True, text=True, encoding="utf-8",
                            env=env, creationflags=NO_WIN, timeout=120)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.address, self.token = "http://" + base, token
         return logs, json.loads(r.stdout.strip().splitlines()[-1])
+
+    def _use_files(self):
+        """The file functions that Muse uses, with names as they are common on a Chinese PC."""
+        opener, cj = urllib.request.build_opener(), http.cookiejar.CookieJar()
+        opener.addheaders = [("Authorization", "token " + self.token)]
+        with mock.patch.object(driver, "_validate_base_url", lambda b: b):
+            for name in ("my file.txt", "\u5831\u544a 100%.txt"):
+                driver.api_put_text(opener, cj, name, "one", base=self.address)
+                text, _, sha = driver.api_get_with_meta(opener, cj, name, base=self.address)
+                self.assertEqual(text, "one")
+                driver.api_put_text_checked(opener, cj, name, "two", expected_sha256=sha, base=self.address)
+                local = os.path.join(tempfile.gettempdir(), "muse_%s.txt" % uuid.uuid4().hex)
+                self.addCleanup(os.remove, local)
+                self.assertEqual(driver.api_download_file(opener, cj, name, local, base=self.address)["bytes"], 3)
+                driver.api_upload_file(opener, cj, local, "copy of " + name, base=self.address)
 
     def test_every_way_of_running_code_is_recorded(self):
         logs, ids = self._serve(True)
@@ -470,6 +501,7 @@ class LiveJupyterTests(unittest.TestCase):
         for name in ("plain", "v1", "control", "silent", "expr", "secret"):
             self.assertEqual(ends[ids[name]]["status"], "ok", name)
         self.assertIn(ends[ids["cut"]]["status"], ("disconnected", "kernel_closed"))
+        self._use_files()
 
     def test_muse_keeps_working_when_recording_cannot_start(self):
         logs, ids = self._serve(False)

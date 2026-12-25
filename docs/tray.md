@@ -46,7 +46,7 @@ The tray taskbar icon uses the MuseUnleashed app icon (`assets/muse-unleashed-ic
      - *Sandbox mode boundary:* Tray runs Limited (non-elevated), so it refuses privileged service/task/firewall repairs and directs the user to run `MuseUnleashed-Setup.exe` -> Update or Repair (never attempting remote UAC prompts).
    - **Copy report:** Copies a secret-redacted report (`Core.MaskSecrets`) containing mode, privilege, commit, command history state, all 6 segment states/details, and masked diagnostic output.
 4. **Connect Muse:**
-   - Built-in one-time Tailnet-only PC-approved pairing listener (`TrayHandoffServer`, matching the Setup Wizard protocol and `jupyter/handoff.py`) using the **existing password without rotating it**.
+   - Built-in one-time Tailnet-only PC-approved pairing listener (`PairingServer.cs`, the same code as in the Setup Wizard; the other side is `jupyter/handoff.py`) using the **existing password without rotating it**.
    - Adds temporary firewall rule `MuseBridge-Handoff-Temp` when elevated and removes it unconditionally on completion, rejection, TTL expiry (10 minutes), stop, or Tray exit. In Sandbox mode (non-elevated), notes that if Windows Firewall blocks direct pairing, the user can use **Open Password File Folder** (file attachment fallback, never pasting passwords as text) or re-run `MuseUnleashed-Setup.exe` -> **Connect / Re-pair with Muse**.
    - Opening and closing the listener runs in the background, so the window never freezes.
    - Includes 1-click **Copy instructions** (3 lines) for Muse Space / persistent instructions.

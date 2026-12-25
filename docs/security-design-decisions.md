@@ -82,13 +82,14 @@ Read this before any security review of this repository, whether a person or an 
 ### D-12 Unsigned installer, rolling release, no version numbers
 
 - **Why:** This is a one-person open-source project without a code-signing certificate. The rolling `latest` build always matches `master`.
-- **What limits it:** Each build publishes `SHA256SUMS.txt` and `build-info.json` with the commit. The payload is hash-checked before it is unpacked. Users can build locally with the compiler that ships with Windows. The docs tell people never to turn off Defender or SmartScreen.
-- **Still report:** a hash check that can pass on altered files; instructions that weaken Windows protections; downloads of Python or Tailscale that run before their publisher signature is verified.
+- **What limits it:** Each build publishes `SHA256SUMS.txt` and `build-info.json` with the commit. The payload is hash-checked before it is unpacked. Setup usually runs from the Downloads folder, where any website can place a file, so it uses nothing that lies next to it: it starts Windows programs by their full path, loads libraries only from Windows, and starts other programs in a folder that only administrators can change. Its own downloads are kept in such a folder as well. Users can build locally with the compiler that ships with Windows. The docs tell people never to turn off Defender or SmartScreen.
+- **Still report:** a hash check that can pass on altered files; anything that Setup loads or runs from its own folder or another place that a normal user can write; instructions that weaken Windows protections; downloads of Python or Tailscale that run before their publisher signature is verified.
 
 ### D-13 `jupyterlab` and `ipykernel` are not pinned
 
-- **Why:** Pinned versions would go stale and miss security fixes on PCs that are rarely updated.
+- **Why:** A pinned version in this repository would already be old on the day somebody installs it.
 - **What limits it:** They install from PyPI over HTTPS into an isolated environment inside the install folder.
+- **Known gap:** **Update or Repair** keeps the versions that are installed, because a new release could break a working bridge. Newer ones arrive with a fresh environment (delete `jupyter-env`, then choose **Update or Repair**).
 - **Still report:** use of another package index, extra unneeded packages, or code that breaks unsafely when a dependency changes.
 
 ### D-14 The Tray program is compiled on the user's PC

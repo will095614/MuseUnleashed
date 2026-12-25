@@ -75,8 +75,6 @@ namespace MuseBridgeTray
 
         public static string Duration(long ms)
         {
-            if (ms < 0) return "";
-            if (ms < 1000) return TrayStrings.T("DurationShort");
             if (ms < 60000) return TrayStrings.F("DurationSeconds", ms / 1000.0);
             return TrayStrings.F("DurationMinutes", ms / 60000, ms / 1000 % 60);
         }
@@ -239,9 +237,9 @@ namespace MuseBridgeTray
         // Connect Muse
         // idle | starting | waiting | incoming | approved | done | rejected | expired | error
         string pairState = "idle";
-        TrayHandoffServer handoffServer;
-        TrayHandoffServer closingHandoffServer;
-        volatile TrayHandoffServer startedServer;
+        PairingServer pairingServer;
+        PairingServer closingPairing;
+        volatile PairingServer startedPairing;
         static readonly object pairGate = new object();
         int pairRun;
         string pairCode = "";
@@ -388,13 +386,14 @@ namespace MuseBridgeTray
         public void ShowAndSelectTab(int tab)
         {
             hiddenToTray = false;
-            SelectTab(tab == CompanionTab.Current ? currentTab : tab);
-            if (!Visible) Show();
+            bool opening = !Visible;
+            SelectTab(tab == CompanionTab.Current ? currentTab : tab); // Loads the page itself when the window is open.
+            if (opening) Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             BringToFront();
             Activate();
             RefreshOverview();
-            RefreshCurrentTab();
+            if (opening) RefreshCurrentTab();
             if (currentTab == CompanionTab.Check && !fixEverRan && !fixBusy) StartCheckAsync();
         }
 
@@ -431,13 +430,7 @@ namespace MuseBridgeTray
 
         static void CopyText(string text, UiButton button)
         {
-            if (string.IsNullOrEmpty(text)) return;
-            try
-            {
-                Clipboard.SetText(text);
-                button.Flash(TrayStrings.T("BtnCopied"));
-            }
-            catch { }
+            button.Copy(text, TrayStrings.T("BtnCopied"), TrayStrings.T("BtnCopyFailed"));
         }
 
         DialogResult Ask(string titleKey, string body)
@@ -926,7 +919,7 @@ namespace MuseBridgeTray
             if (e == null) { cmdShownId = ""; return; }
             string separator = "   \u00B7   ";
             StringBuilder meta = new StringBuilder(e.Started.ToString("yyyy-MM-dd HH:mm:ss"));
-            if (e.Milliseconds >= 0) meta.Append(separator).Append(TrayStrings.T("CmdDuration")).Append(' ').Append(CommandText.Duration(e.Milliseconds));
+            if (e.Milliseconds >= 0) meta.Append(separator).Append(e.Milliseconds < 1000 ? TrayStrings.T("CmdTookShort") : TrayStrings.F("CmdTook", CommandText.Duration(e.Milliseconds)));
             if (e.Client.Length > 0) meta.Append(separator).Append(TrayStrings.T("CmdFrom")).Append(' ').Append(e.Client);
             using (UiLayout.Batch())
             {
@@ -1372,7 +1365,7 @@ namespace MuseBridgeTray
                     File.WriteAllText(pausePath, DateTime.UtcNow.AddMinutes(5).ToString("o"));
                     Core.Log("fix.log", "Starting Companion Repair pass (Mode=" + Core.Mode + ", Elevated=" + Core.IsElevated + ")");
                     ShowFixProgress(0, 2);
-                    if (Core.IsElevated) TrayHandoffServer.RemoveTempFirewallRule();
+                    if (Core.IsElevated) TemporaryFirewallRule.Remove();
                     if (!Core.CheckTailscale())
                     {
                         AppendFixOutput("[INFO] Tailscale not online; reconnecting...");
@@ -1512,13 +1505,13 @@ namespace MuseBridgeTray
         // background. The lock keeps an old session's cleanup from removing the new session's rule.
         void StartPairing()
         {
-            TrayHandoffServer[] old = DetachServers();
+            PairingServer[] old = DetachServers();
             int run = pairRun;
             SetPairState("starting");
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string password = "", problem = null, detail = "";
-                TrayHandoffServer server = null;
+                PairingServer server = null;
                 lock (pairGate)
                 {
                     CloseServers(old);
@@ -1533,10 +1526,10 @@ namespace MuseBridgeTray
                     {
                         try
                         {
-                            server = new TrayHandoffServer(ip, 8887, Core.Port, Core.Mode, Environment.MachineName, Core.BuildCommit, password, 600, Core.IsElevated);
+                            server = new PairingServer(OfferTo(ip, password), 8887, 600, Core.IsElevated);
                             ListenTo(server);
                             server.Start();
-                            startedServer = server;
+                            startedPairing = server;
                         }
                         catch (Exception ex)
                         {
@@ -1556,21 +1549,30 @@ namespace MuseBridgeTray
             });
         }
 
-        void Adopt(TrayHandoffServer server)
+        static PairingOffer OfferTo(string ip, string password)
         {
-            handoffServer = server;
+            return new PairingOffer
+            {
+                Host = ip, JupyterPort = Core.Port, Mode = Core.Mode, DeviceName = Environment.MachineName,
+                BuildCommit = Core.BuildCommit, RepoUrl = Core.RepoUrl, Password = password
+            };
+        }
+
+        void Adopt(PairingServer server)
+        {
+            pairingServer = server;
             pairExpires = server.ExpiresUtc.ToLocalTime();
             pairing.Message.Label.Text = server.TriggerSentence;
             SetPairState("waiting");
         }
 
-        void ListenTo(TrayHandoffServer server)
+        void ListenTo(PairingServer server)
         {
             server.IncomingRequest += delegate(string code, string peer)
             {
                 OnUi(delegate
                 {
-                    if (handoffServer != server) return;
+                    if (pairingServer != server) return;
                     pairCode = code;
                     pairPeer = peer;
                     SetPairState("incoming");
@@ -1578,53 +1580,55 @@ namespace MuseBridgeTray
             };
             server.CompletedOnce += delegate { OnUi(delegate { EndPairing(server, "done"); }); };
             server.Expired += delegate { OnUi(delegate { EndPairing(server, "expired"); }); };
+            server.Logged += delegate(string message) { Core.Log("tray.log", message); };
         }
 
-        void EndPairing(TrayHandoffServer server, string state)
+        void EndPairing(PairingServer server, string state)
         {
-            if (handoffServer != server) return;
-            handoffServer = null;
+            if (pairingServer != server) return;
+            pairingServer = null;
             SetPairState(state);
         }
 
         void ApprovePairing()
         {
-            if (handoffServer != null && handoffServer.Approve()) SetPairState("approved");
+            if (pairingServer != null && pairingServer.Approve()) SetPairState("approved");
         }
 
         void RejectPairing()
         {
             // The server stays up a few more seconds so Muse hears the refusal, then closes itself.
-            closingHandoffServer = handoffServer;
-            handoffServer = null;
-            if (closingHandoffServer != null) closingHandoffServer.Reject();
+            closingPairing = pairingServer;
+            pairingServer = null;
+            if (closingPairing != null) closingPairing.Reject();
             SetPairState("rejected");
         }
 
-        static void CloseServers(params TrayHandoffServer[] servers)
+        static void CloseServers(params PairingServer[] servers)
         {
             lock (pairGate)
-                foreach (TrayHandoffServer s in servers) if (s != null) s.Dispose();
+                foreach (PairingServer s in servers) if (s != null) s.Dispose();
         }
 
-        TrayHandoffServer[] DetachServers()
+        PairingServer[] DetachServers()
         {
             Interlocked.Increment(ref pairRun);
-            TrayHandoffServer[] old = new TrayHandoffServer[] { handoffServer, closingHandoffServer };
-            handoffServer = null;
-            closingHandoffServer = null;
+            PairingServer[] old = new PairingServer[] { pairingServer, closingPairing };
+            pairingServer = null;
+            closingPairing = null;
             return old;
         }
 
         // wait is for closing the app: nothing may stay open, not even a session that was just starting.
         void StopPairing(bool wait)
         {
-            TrayHandoffServer[] old = DetachServers();
+            PairingServer[] old = DetachServers();
             if (!wait) { ThreadPool.QueueUserWorkItem(delegate { CloseServers(old); }); return; }
             lock (pairGate)
             {
                 CloseServers(old);
-                CloseServers(startedServer);
+                CloseServers(startedPairing);
+                startedPairing = null;
             }
         }
 
@@ -1913,7 +1917,7 @@ namespace MuseBridgeTray
         internal void TestStartLoopbackPairingServer(string password, out int port, out string sessionId)
         {
             StopPairing(true);
-            TrayHandoffServer server = new TrayHandoffServer("100.64.9.10", 0, Core.Port, Core.Mode, Environment.MachineName, Core.BuildCommit, password, 60, false, true);
+            PairingServer server = new PairingServer(OfferTo("100.64.9.10", password), 0, 60, false, true);
             ListenTo(server);
             server.Start();
             Adopt(server);
@@ -1923,7 +1927,7 @@ namespace MuseBridgeTray
 
         internal void TestClickPairApprove() { pairing.Approve.PerformClick(); }
         internal void TestClickPairReject() { pairing.Reject.PerformClick(); }
-        internal bool TestPairHasActiveServer { get { return handoffServer != null; } }
+        internal bool TestPairHasActiveServer { get { return pairingServer != null; } }
         internal string TestPairState { get { return pairState; } }
         internal bool TestPairCopyEnabled { get { return pairing.CopyMessage.Enabled; } }
         internal bool TestPairApproveEnabled { get { return pairing.Approve.Enabled; } }

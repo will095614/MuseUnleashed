@@ -38,6 +38,15 @@ if ($PSVersionTable.PSVersion.Major -le 5) {
     }
     $env:PSModulePath = ($ps51Mods | Select-Object -Unique) -join ';'
 }
+
+# Windows PowerShell treats every message that a program writes to its error stream as an error, and with
+# "Stop" above that ends this script, even when the message is discarded. Programs that may only be warning
+# about something, or may not find what they should delete, run through this function.
+function Invoke-Quiet([scriptblock]$Command) {
+    $ErrorActionPreference = 'Continue'
+    & $Command 2>$null
+}
+
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $ManifestPath = Join-Path $RepoRoot 'specs\install-manifest.json'
 if (-not (Test-Path -LiteralPath $ManifestPath)) {
@@ -82,21 +91,45 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     exit 1
 }
 
-# Resolve actual interactive desktop user (even when elevated under a separate admin account)
-$InteractiveUser = $env:USERNAME
+# Does a program belong to this Python environment? One that only has a file from there open, such as an
+# editor, does not. An environment runs the Python it was made from, so the command tells where that belongs.
+function Test-RunsFrom([string]$Venv, $Process) {
+    $inside = $Venv.TrimEnd('\') + '\'
+    $anyCase = [StringComparison]::OrdinalIgnoreCase
+    return "$($Process.ExecutablePath)".StartsWith($inside, $anyCase) -or
+        ($Process.Name -like 'python*' -and "$($Process.CommandLine)".IndexOf($inside, $anyCase) -ge 0)
+}
+
+# Stops the app first, because it would start Jupyter again.
+function Stop-Bridge([string]$Venv) {
+    Get-Process -Name 'MuseBridgeTray' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { Test-RunsFrom $Venv $_ } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+# Accounts of this PC go by their plain name; Windows needs the domain of all others for scheduled tasks.
+function Get-AccountName([string]$Domain, [string]$User) {
+    if (-not $Domain -or $Domain -eq $env:COMPUTERNAME) { return $User }
+    return "$Domain\$User"
+}
+
+# Resolve actual interactive desktop user (even when elevated under a separate admin account). The desktop of
+# this session tells; other sessions belong to other people who are signed in at the same time.
+$InteractiveUser = Get-AccountName $env:USERDOMAIN $env:USERNAME
 $InteractiveUserSid = $id.User.Value
 $InteractiveUserProfile = $env:USERPROFILE
 try {
-    $explorers = Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue
+    $session = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    $explorers = Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$session" -ErrorAction SilentlyContinue
     foreach ($exp in @($explorers)) {
         $sidRes = Invoke-CimMethod -InputObject $exp -MethodName GetOwnerSid -ErrorAction SilentlyContinue
         $ownRes = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -ErrorAction SilentlyContinue
-        if ($sidRes -and $sidRes.Sid -and $sidRes.Sid.StartsWith('S-1-5-21-')) {
+        if ($sidRes -and $sidRes.Sid -match '^S-1-(5-21|12-1)-') {
             $regPath = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($sidRes.Sid)"
             $prof = (Get-ItemProperty -LiteralPath $regPath -Name ProfileImagePath -ErrorAction SilentlyContinue).ProfileImagePath
             if ($prof -and (Test-Path -LiteralPath $prof)) {
                 $InteractiveUserSid = $sidRes.Sid
-                if ($ownRes -and $ownRes.User) { $InteractiveUser = $ownRes.User }
+                if ($ownRes -and $ownRes.User) { $InteractiveUser = Get-AccountName $ownRes.Domain $ownRes.User }
                 $InteractiveUserProfile = $prof
                 break
             }
@@ -206,11 +239,9 @@ $InstallRoot = [System.IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
 if ($Uninstall) {
     Write-Host "Removing MuseBridge scheduled tasks..."
     foreach ($t in @('MuseBridge-Login', 'MuseBridge-Boot', 'MuseBridge-Watchdog')) {
-        schtasks.exe /delete /tn $t /f 2>$null | Out-Null
+        Invoke-Quiet { schtasks.exe /delete /tn $t /f } | Out-Null
     }
-    Get-Process -Name 'MuseBridgeTray' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    $venvNeedle = Join-Path $InstallRoot 'jupyter-env'
-    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($venvNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Stop-Bridge (Join-Path $InstallRoot 'jupyter-env')
     foreach ($r in @('MuseBridge-Allow-Tailnet', 'MuseBridge-Block-LAN', 'MuseBridge-Block-Public', 'MuseBridge-Handoff-Temp')) {
         Remove-NetFirewallRule -DisplayName $r -ErrorAction SilentlyContinue
     }
@@ -286,7 +317,7 @@ foreach ($base in $pyBases) {
     }
 }
 try {
-    $cand = (& py.exe -3 -c "import sys; print(sys.executable if sys.version_info >= (3,11) else '')" 2>$null | Out-String).Trim()
+    $cand = (Invoke-Quiet { py.exe -3 -c "import sys; print(sys.executable if sys.version_info >= (3,11) else '')" } | Out-String).Trim()
     if ($cand -and (Test-Path -LiteralPath $cand)) {
         if ($cand -notmatch '^C:\\Users\\' -or $cand.StartsWith($InteractiveUserProfile + '\', [StringComparison]::OrdinalIgnoreCase)) {
             $pyCands += $cand
@@ -295,7 +326,7 @@ try {
 } catch { }
 foreach ($c in ($pyCands | Select-Object -Unique)) {
     if ($c -match 'anaconda|miniconda|WindowsApps') { continue }
-    $ok = (& $c -c "import sys; print(1 if sys.version_info >= (3,11) else 0)" 2>$null | Out-String).Trim()
+    $ok = (Invoke-Quiet { & $c -c "import sys; print(1 if sys.version_info >= (3,11) else 0)" } | Out-String).Trim()
     if ($ok -eq '1') { $pyExe = $c; break }
 }
 if (-not $pyExe) {
@@ -310,10 +341,10 @@ if (-not $tsExe) {
     Write-Host '[FAIL] Tailscale not found. Install from https://tailscale.com/download, sign in, and re-run.'
     exit 1
 }
-& sc.exe config Tailscale start= auto 2>$null | Out-Null
-& sc.exe start Tailscale 2>$null | Out-Null
-& $tsExe set --unattended=true 2>$null | Out-Null
-$tsIp = (& $tsExe ip -4 2>$null | Select-Object -First 1)
+Invoke-Quiet { sc.exe config Tailscale start= auto } | Out-Null
+Invoke-Quiet { sc.exe start Tailscale } | Out-Null
+Invoke-Quiet { & $tsExe set --unattended=true } | Out-Null
+$tsIp = Invoke-Quiet { & $tsExe ip -4 } | Select-Object -First 1
 if ($tsIp) { $tsIp = $tsIp.Trim() }
 if (-not $tsIp -or $tsIp -notmatch '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.') {
     Write-Host '[FAIL] Tailscale is not connected or has no 100.64.0.0/10 IPv4 address. Sign in to Tailscale and re-run.'
@@ -445,8 +476,7 @@ $pcCfg = [ordered]@{
 [System.IO.File]::WriteAllText((Join-Path $InstallRoot 'jupyter\config.json'), ($pcCfg | ConvertTo-Json) + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
 # Step 5: Stop existing bridge, compile Tray, merge settings v2 (preserving custom keys), Start Menu shortcut, strict ACLs
-Get-Process -Name 'MuseBridgeTray' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($VenvDir, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Stop-Bridge $VenvDir
 Start-Sleep -Seconds 1
 
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -474,11 +504,12 @@ $trayCscArgs += @(
     (Join-Path $InstallRoot 'MuseBridge\MuseBridgeTray.cs'),
     (Join-Path $InstallRoot 'MuseBridge\TrayStrings.cs'),
     (Join-Path $InstallRoot 'MuseBridge\TextMask.cs'),
+    (Join-Path $InstallRoot 'MuseBridge\WinTools.cs'),
     (Join-Path $InstallRoot 'MuseBridge\UiTheme.cs'),
     (Join-Path $InstallRoot 'MuseBridge\UiLayout.cs'),
     (Join-Path $InstallRoot 'MuseBridge\UiControls.cs'),
     (Join-Path $InstallRoot 'MuseBridge\CommandHistory.cs'),
-    (Join-Path $InstallRoot 'MuseBridge\TrayHandoffServer.cs'),
+    (Join-Path $InstallRoot 'MuseBridge\PairingServer.cs'),
     (Join-Path $InstallRoot 'MuseBridge\CompanionForm.cs')
 )
 & $csc @trayCscArgs
@@ -499,6 +530,9 @@ $settingsObj['Port'] = $Port
 $settingsObj['HasBootTask'] = (-not $SkipBootTask)
 $settingsObj['JupyterConfigDir'] = $ConfigDir
 if ($Mode -eq 'sandbox') { $settingsObj['SandboxDir'] = $SandboxDir }
+# The app shows this version, and Setup compares it to decide whether an update is needed.
+$commit = if (Get-Command git.exe -ErrorAction SilentlyContinue) { Invoke-Quiet { git.exe -C $InstallRoot rev-parse --short=12 HEAD } | Select-Object -First 1 }
+$settingsObj['BuildCommit'] = if ($commit) { "$commit".Trim() } else { 'local-source' }
 [System.IO.File]::WriteAllText($settingsPath, ($settingsObj | ConvertTo-Json) + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
 if ($InteractiveUserProfile) {

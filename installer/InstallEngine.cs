@@ -6,8 +6,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Management;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -101,11 +103,11 @@ namespace MuseUnleashedSetup
         // scripts/check-docs.py compares them.
         internal static readonly string[] TraySources = new string[]
         {
-            "MuseBridgeTray.cs", "TrayStrings.cs", "TextMask.cs", "UiTheme.cs", "UiLayout.cs", "UiControls.cs",
-            "CommandHistory.cs", "TrayHandoffServer.cs", "CompanionForm.cs"
+            "MuseBridgeTray.cs", "TrayStrings.cs", "TextMask.cs", "WinTools.cs", "UiTheme.cs", "UiLayout.cs", "UiControls.cs",
+            "CommandHistory.cs", "PairingServer.cs", "CompanionForm.cs"
         };
         // Files of earlier versions that nothing uses any more.
-        static readonly string[] RetiredFiles = new string[] { @"MuseBridge\TrayTheme.cs" };
+        static readonly string[] RetiredFiles = new string[] { @"MuseBridge\TrayTheme.cs", @"MuseBridge\TrayHandoffServer.cs" };
 
         readonly string primaryLogPath;
         string secondaryLogPath;
@@ -270,59 +272,10 @@ namespace MuseUnleashedSetup
 
         static int RunHiddenStreams(string exe, string args, int timeoutMs, out string stdout, out string stderr, string stdinText)
         {
-            stdout = "";
-            stderr = "";
-            try
-            {
-                ProcessStartInfo psi = new ProcessStartInfo(exe, args);
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-                psi.StandardOutputEncoding = Encoding.UTF8;
-                psi.StandardErrorEncoding = Encoding.UTF8;
-                if (stdinText != null) psi.RedirectStandardInput = true;
-
-                StringBuilder outSb = new StringBuilder();
-                StringBuilder errSb = new StringBuilder();
-                int rc = -1;
-                using (Process p = new Process())
-                {
-                    p.StartInfo = psi;
-                    p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
-                    { if (e.Data != null) { lock (outSb) outSb.AppendLine(e.Data); } };
-                    p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
-                    { if (e.Data != null) { lock (errSb) errSb.AppendLine(e.Data); } };
-                    p.Start();
-                    p.BeginOutputReadLine();
-                    p.BeginErrorReadLine();
-                    if (stdinText != null)
-                    {
-                        p.StandardInput.Write(stdinText);
-                        p.StandardInput.Flush();
-                        p.StandardInput.Close();
-                    }
-                    if (!p.WaitForExit(timeoutMs))
-                    {
-                        try { p.Kill(); } catch { }
-                        p.WaitForExit(3000);
-                        rc = -2;
-                    }
-                    else
-                    {
-                        p.WaitForExit();
-                        rc = p.ExitCode;
-                    }
-                }
-                lock (outSb) stdout = outSb.ToString();
-                lock (errSb) stderr = errSb.ToString();
-                return rc;
-            }
-            catch (Exception ex)
-            {
-                stderr = ex.Message;
-                return -1;
-            }
+            ProgramResult r = HiddenProgram.Run(exe, args, timeoutMs, stdinText);
+            stdout = r.Output;
+            stderr = r.Errors;
+            return r.ExitCode;
         }
 
         static int RunHidden(string exe, string args, int timeoutMs, out string output, string stdinText)
@@ -343,7 +296,7 @@ namespace MuseUnleashedSetup
         {
             string wrapped = "$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8;\r\n" + script;
             string b64 = Convert.ToBase64String(Encoding.Unicode.GetBytes(wrapped));
-            return RunHiddenStreams("powershell.exe",
+            return RunHiddenStreams(WinTools.PowerShell,
                 "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " + b64,
                 timeoutMs, out stdout, out stderr, null);
         }
@@ -436,7 +389,7 @@ namespace MuseUnleashedSetup
                 if (!string.IsNullOrEmpty(tsIp) && IsPortListeningLocal(tsIp, opt.Port))
                     return;
                 string outText;
-                RunHidden(@"C:\Windows\System32\schtasks.exe", "/run /tn \"MuseBridge-Login\"", 10000, out outText, null);
+                RunHidden(WinTools.InSystem("schtasks.exe"), "/run /tn \"MuseBridge-Login\"", 10000, out outText, null);
             }
             catch { }
         }
@@ -476,7 +429,7 @@ namespace MuseUnleashedSetup
             outcome.LogPath = primaryLogPath;
 
             // Remove any leftover temp handoff firewall rule from prior interrupted runs.
-            HandoffServer.RemoveTempFirewallRule();
+            TemporaryFirewallRule.Remove();
 
             bool isResume = (opt.Action == SetupAction.ResumeInterrupted);
             SetupAction effectiveAction = isResume ? opt.ResumeOriginalAction : opt.Action;
@@ -918,8 +871,10 @@ namespace MuseUnleashedSetup
             string parent = Path.GetDirectoryName(installRoot);
             string baseName = Path.GetFileName(installRoot);
             string backupDir = Path.Combine(parent ?? Path.GetTempPath(), baseName + "-backup-" + stamp);
-            Directory.CreateDirectory(backupDir);
+            // A folder that is already there may belong to somebody who is waiting for the password.
+            if (Directory.Exists(backupDir)) backupDir += "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
             // Lock external backup directory ACL BEFORE copying any secrets (jupyter-password.txt / hashes).
+            CreateClosedDirectory(backupDir);
             SetStrictDirectoryAcl(
                 backupDir,
                 new string[] { "S-1-5-18", "S-1-5-32-544" },
@@ -1120,7 +1075,7 @@ namespace MuseUnleashedSetup
                 if (!File.Exists(userStoppedFlag))
                 {
                     string dummy;
-                    RunHidden(@"C:\Windows\System32\schtasks.exe", "/run /tn \"MuseBridge-Login\"", 10000, out dummy, null);
+                    RunHidden(WinTools.InSystem("schtasks.exe"), "/run /tn \"MuseBridge-Login\"", 10000, out dummy, null);
                     Log("Rollback: restarted MuseBridge-Login task.");
                 }
                 else
@@ -1179,14 +1134,18 @@ namespace MuseUnleashedSetup
             if (!string.IsNullOrEmpty(found)) return found;
 
             Log("Native Python 3.11+ not found; downloading official installer from " + PythonDownloadUrl);
-            string tmpInstaller = Path.Combine(Path.GetTempPath(), "museunleashed-python-installer.exe");
-            DownloadAndVerifySignature(PythonDownloadUrl, tmpInstaller, "Python Software Foundation");
-
-            // InstallAllUsers=1 places Python under C:\Program Files\Python312 so it is accessible
-            // to the interactive desktop user even when Setup was elevated via a separate admin account.
-            string outText;
-            int rc = RunHidden(tmpInstaller, "/quiet InstallAllUsers=1 PrependPath=1 Include_test=0 Include_doc=0", 300000, out outText, null);
-            try { File.Delete(tmpInstaller); } catch { }
+            string outText = "";
+            int rc = -1;
+            string folder = CreateDownloadFolder();
+            try
+            {
+                string installer = Path.Combine(folder, "python-installer.exe");
+                DownloadAndVerifySignature(PythonDownloadUrl, installer, "Python Software Foundation");
+                // InstallAllUsers=1 places Python under C:\Program Files\Python312 so it is accessible
+                // to the interactive desktop user even when Setup was elevated via a separate admin account.
+                rc = RunHidden(installer, "/quiet InstallAllUsers=1 PrependPath=1 Include_test=0 Include_doc=0", 600000, out outText, null);
+            }
+            finally { TryDeleteDir(folder); }
             if (rc != 0)
                 throw new InvalidOperationException("Official Python silent install failed (exit " + rc + "): " + outText);
 
@@ -1293,7 +1252,8 @@ namespace MuseUnleashedSetup
             {
                 string pyOut;
                 string pyErr;
-                int pyRc = RunHiddenStreams("py.exe", "-3 -c \"import sys; print(sys.executable)\"", 10000, out pyOut, out pyErr, null);
+                string launcher = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "py.exe");
+                int pyRc = RunHiddenStreams(launcher, "-3 -c \"import sys; print(sys.executable)\"", 10000, out pyOut, out pyErr, null);
                 if (pyRc == 0 && !string.IsNullOrWhiteSpace(pyOut))
                 {
                     foreach (string rawLine in pyOut.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
@@ -1330,6 +1290,16 @@ namespace MuseUnleashedSetup
             return null;
         }
 
+        // Between checking a download and starting it nobody may exchange the file. The normal folder for
+        // temporary files is open to every program of the user, so use one that only administrators can change.
+        static string CreateDownloadFolder()
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "MuseUnleashed-setup-" + Guid.NewGuid().ToString("N"));
+            CreateClosedDirectory(dir);
+            return dir;
+        }
+
         void DownloadAndVerifySignature(string url, string destPath, string expectedPublisher)
         {
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
@@ -1354,105 +1324,92 @@ namespace MuseUnleashedSetup
             Log("Verified Authenticode signature: " + sigOut.Trim());
         }
 
+        static bool Is(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+
         string EnsureTailscaleReady()
         {
             string tsExe = @"C:\Program Files\Tailscale\tailscale.exe";
+            string dummy;
             if (!File.Exists(tsExe))
             {
                 Log("Tailscale not found; downloading official MSI from " + TailscaleDownloadUrl);
-                string tmpMsi = Path.Combine(Path.GetTempPath(), "museunleashed-tailscale.msi");
-                DownloadAndVerifySignature(TailscaleDownloadUrl, tmpMsi, "Tailscale Inc.");
-                string outText;
-                int rc = RunHidden("msiexec.exe", "/i \"" + tmpMsi + "\" /qn /norestart", 300000, out outText, null);
-                try { File.Delete(tmpMsi); } catch { }
-                if (rc != 0 && rc != 3010)
-                    throw new InvalidOperationException("Tailscale MSI install failed (exit " + rc + "): " + outText);
+                string folder = CreateDownloadFolder();
+                try
+                {
+                    string msi = Path.Combine(folder, "tailscale.msi");
+                    DownloadAndVerifySignature(TailscaleDownloadUrl, msi, "Tailscale Inc.");
+                    int rc = RunHidden(WinTools.InSystem("msiexec.exe"), "/i \"" + msi + "\" /qn /norestart", 300000, out dummy, null);
+                    if (rc != 0 && rc != 3010)
+                        throw new InvalidOperationException("Tailscale MSI install failed (exit " + rc + "): " + dummy);
+                }
+                finally { TryDeleteDir(folder); }
             }
             if (!File.Exists(tsExe))
                 throw new InvalidOperationException("Tailscale executable not found after install at " + tsExe);
 
-            string dummy;
-            RunHidden("sc.exe", "config Tailscale start= auto", 15000, out dummy, null);
-            RunHidden("sc.exe", "start Tailscale", 20000, out dummy, null);
-            Thread.Sleep(1500);
+            string sc = WinTools.InSystem("sc.exe");
+            RunHidden(sc, "config Tailscale start= auto", 15000, out dummy, null);
+            return ConnectTailscale(
+                delegate(string args, int timeoutMs) { return HiddenProgram.Run(tsExe, args, timeoutMs); },
+                delegate { HiddenProgram.Run(sc, "start Tailscale", 20000); },
+                delegate(string url) { Process.Start(url); },
+                Log, Thread.Sleep);
+        }
 
-            string statusJson;
-            string statusErr;
-            string backendState;
-            bool selfOnline;
-            string authUrl;
-            RunHiddenStreams(tsExe, "status --json", 15000, out statusJson, out statusErr, null);
-            TryParseTailscaleStatus(statusJson, out backendState, out selfOnline, out authUrl);
-            if (string.Equals(backendState, "Stopped", StringComparison.OrdinalIgnoreCase))
+        // Connects this PC to Tailscale and returns its address there. Everything outside of this program comes
+        // in as a function, so tests can play through every situation without touching the real Tailscale.
+        internal static string ConnectTailscale(Func<string, int, ProgramResult> tailscale, Action startService,
+            Action<string> openBrowser, Action<string> log, Action<int> wait)
+        {
+            string state = "", authUrl = "";
+            bool online = false;
+            Func<bool> ask = delegate
             {
-                Log("Tailscale is stopped; running tailscale up --unattended=true...");
-                RunHidden(tsExe, "up --unattended=true", 30000, out dummy, null);
-                RunHiddenStreams(tsExe, "status --json", 15000, out statusJson, out statusErr, null);
-                TryParseTailscaleStatus(statusJson, out backendState, out selfOnline, out authUrl);
+                string json = tailscale("status --json --peers=false", 15000).Output;
+                return TryParseTailscaleStatus(json, out state, out online, out authUrl) && state.Length > 0;
+            };
+            // A service that was started just now first answers "NoState" and "Starting", even when the user
+            // signed in long ago. Taking that for "signed out" would send the user to the sign-in page again.
+            Func<bool> settled = delegate { return ask() && !Is(state, "NoState") && !Is(state, "Starting"); };
+            if (!settled())
+            {
+                startService();
+                for (int i = 0; i < 20 && !settled(); i++) wait(1000);
             }
-            if (string.Equals(backendState, "NeedsLogin", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(backendState, "NoState", StringComparison.OrdinalIgnoreCase))
+            if (Is(state, "Stopped"))
             {
-                Log("Tailscale requires sign-in. Starting Tailscale login flow (complete sign-in in browser)...");
-                Process loginProc = null;
+                // Without any option this only connects. With one, Tailscale refuses as soon as the user has
+                // other settings of their own, such as an exit node.
+                log("Tailscale is stopped; running tailscale up...");
+                tailscale("up", 30000);
+                ask();
+            }
+            if (Is(state, "NeedsLogin") || Is(state, "NoState"))
+            {
+                log("Tailscale requires sign-in. Starting Tailscale login flow (complete sign-in in browser)...");
+                Thread login = new Thread((ThreadStart)delegate { tailscale("login", 185000); });
+                login.IsBackground = true;
+                login.Start();
                 bool browserOpened = false;
-                try
+                for (int waited = 0; waited < 180000; waited += 1500)
                 {
-                    ProcessStartInfo psi = new ProcessStartInfo(tsExe, "login");
-                    psi.UseShellExecute = false;
-                    psi.CreateNoWindow = true;
-                    psi.RedirectStandardOutput = true;
-                    psi.RedirectStandardError = true;
-                    loginProc = new Process();
-                    loginProc.StartInfo = psi;
-                    loginProc.OutputDataReceived += delegate { };
-                    loginProc.ErrorDataReceived += delegate { };
-                    loginProc.Start();
-                    loginProc.BeginOutputReadLine();
-                    loginProc.BeginErrorReadLine();
-                    for (int i = 0; i < 90; i++)
+                    wait(1500);
+                    if (!ask()) continue;
+                    if (Is(state, "Running") && online) break;
+                    if (browserOpened || !authUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) continue;
+                    try
                     {
-                        Thread.Sleep(2000);
-                        RunHiddenStreams(tsExe, "status --json", 10000, out statusJson, out statusErr, null);
-                        if (TryParseTailscaleStatus(statusJson, out backendState, out selfOnline, out authUrl))
-                        {
-                            if (string.Equals(backendState, "Running", StringComparison.OrdinalIgnoreCase) && selfOnline)
-                                break;
-                            if (!browserOpened && authUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                            {
-                                try
-                                {
-                                    Log("Tailscale AuthURL available; opening browser for sign-in.");
-                                    Process.Start(authUrl);
-                                    browserOpened = true;
-                                }
-                                catch { }
-                            }
-                        }
+                        log("Tailscale AuthURL available; opening browser for sign-in.");
+                        openBrowser(authUrl);
+                        browserOpened = true;
                     }
-                }
-                finally
-                {
-                    if (loginProc != null)
-                    {
-                        try { if (!loginProc.HasExited) loginProc.Kill(); } catch { }
-                        try { loginProc.Dispose(); } catch { }
-                    }
+                    catch (System.ComponentModel.Win32Exception ex) { log("The browser did not open: " + ex.Message); }
                 }
             }
-            RunHidden(tsExe, "set --unattended=true", 15000, out dummy, null);
-            string ipOut;
-            string ipErr;
-            RunHiddenStreams(tsExe, "ip -4", 10000, out ipOut, out ipErr, null);
-            string ip = "";
-            foreach (string ln in (ipOut ?? "").Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                string cand = ln.Trim();
-                if (HandoffServer.IsTailscaleIPv4(cand)) { ip = cand; break; }
-            }
-            if (string.IsNullOrEmpty(ip))
-                throw new InvalidOperationException("Tailscale is not connected or did not return a 100.64.0.0/10 IPv4 address. Sign in to Tailscale and re-run Setup.");
-            return ip;
+            tailscale("set --unattended=true", 15000);
+            foreach (string line in tailscale("ip -4", 10000).Output.Split('\n'))
+                if (PairingServer.IsTailscaleIPv4(line.Trim())) return line.Trim();
+            throw new InvalidOperationException("Tailscale is not connected or did not return a 100.64.0.0/10 IPv4 address. Sign in to Tailscale and re-run Setup.");
         }
 
         void EnsureVenvAndJupyter(string pythonExe, string venvDir, string userProfile)
@@ -1740,15 +1697,50 @@ namespace MuseUnleashedSetup
             });
         }
 
+        // Does a program belong to this Python environment? A program that only has one of its files open, such
+        // as an editor, does not.
+        internal static bool RunsFrom(string venv, string name, string exe, string command)
+        {
+            string inside = venv.TrimEnd('\\') + "\\";
+            if (exe != null && exe.StartsWith(inside, StringComparison.OrdinalIgnoreCase)) return true;
+            // An environment runs the Python it was made from, so only the command tells where that belongs.
+            return name != null && name.StartsWith("python", StringComparison.OrdinalIgnoreCase) &&
+                command != null && command.IndexOf(inside, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // Stops the app first, because it would start Jupyter again, and then everything that runs from the
+        // Python environment of this installation.
         void StopRunningBridgeForUpdate(string installRoot)
         {
-            string ps =
-                "Get-Process -Name 'MuseBridgeTray' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; " +
-                "$venv = '" + Path.Combine(installRoot, "jupyter-env").Replace("'", "''") + "'; " +
-                "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($venv, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
-            string dummy;
-            RunPsHidden(ps, 20000, out dummy);
-            Thread.Sleep(1000);
+            foreach (Process p in Process.GetProcessesByName("MuseBridgeTray")) StopProcess(p);
+            string venv = Path.Combine(installRoot, "jupyter-env");
+            try
+            {
+                using (ManagementObjectSearcher all = new ManagementObjectSearcher("SELECT ProcessId, Name, ExecutablePath, CommandLine FROM Win32_Process"))
+                using (ManagementObjectCollection found = all.Get())
+                    foreach (ManagementObject o in found)
+                        using (o)
+                        {
+                            if (!RunsFrom(venv, o["Name"] as string, o["ExecutablePath"] as string, o["CommandLine"] as string)) continue;
+                            try { StopProcess(Process.GetProcessById(Convert.ToInt32(o["ProcessId"]))); }
+                            catch (ArgumentException) { } // Ended together with another one.
+                        }
+            }
+            catch (ManagementException ex) { Log("Could not list running programs: " + ex.Message); }
+        }
+
+        static void StopProcess(Process p)
+        {
+            using (p)
+            {
+                try
+                {
+                    p.Kill();
+                    p.WaitForExit(5000);
+                }
+                catch (InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+            }
         }
 
         static string FindTailscaleExePath()
@@ -1782,7 +1774,7 @@ namespace MuseUnleashedSetup
                     foreach (string ln in (ipOut ?? "").Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
                     {
                         string cand = ln.Trim();
-                        if (HandoffServer.IsTailscaleIPv4(cand)) return cand;
+                        if (PairingServer.IsTailscaleIPv4(cand)) return cand;
                     }
                 }
             }
@@ -1801,7 +1793,7 @@ namespace MuseUnleashedSetup
                         if (d != null && d.TryGetValue("host", out h) && h != null)
                         {
                             string cand = h.ToString().Trim();
-                            if (HandoffServer.IsTailscaleIPv4(cand)) return cand;
+                            if (PairingServer.IsTailscaleIPv4(cand)) return cand;
                         }
                     }
                 }
@@ -1942,15 +1934,13 @@ namespace MuseUnleashedSetup
             return Path.Combine(Path.GetDirectoryName(configDir.TrimEnd('\\')), "CommandLog");
         }
 
-        // command_log.py records nothing until its folder exists, so the folder must never exist with wider
-        // access than it will have in the end, not even for a moment.
-        static void CreateClosedDirectory(string dir, string[] fullControlSids)
+        // Creates a folder that nobody but the system and administrators can use, not even for a moment.
+        static void CreateClosedDirectory(string dir)
         {
-            if (Directory.Exists(dir) || !Directory.Exists(Path.GetDirectoryName(dir))) return;
             DirectorySecurity closed = new DirectorySecurity();
             closed.SetAccessRuleProtection(true, false);
-            foreach (string s in fullControlSids)
-                closed.AddAccessRule(new FileSystemAccessRule(TryParseSid(s), FileSystemRights.FullControl,
+            foreach (string s in new string[] { "S-1-5-18", AdministratorsSid })
+                closed.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(s), FileSystemRights.FullControl,
                     InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
             Directory.CreateDirectory(dir, closed);
         }
@@ -1972,7 +1962,8 @@ namespace MuseUnleashedSetup
             string[] builtinUsers = new string[] { "S-1-5-32-545" };
 
             string commandLogDir = CommandLogDirFor(configDir);
-            CreateClosedDirectory(commandLogDir, adminSids);
+            // command_log.py starts recording as soon as this folder exists, so it must be closed from the start.
+            if (!Directory.Exists(commandLogDir) && Directory.Exists(Path.GetDirectoryName(commandLogDir))) CreateClosedDirectory(commandLogDir);
             foreach (string dir in new string[] { installRoot, trayDir, configDir, venvDir, commandLogDir })
             {
                 if (!Directory.Exists(dir)) continue;
@@ -2031,19 +2022,28 @@ namespace MuseUnleashedSetup
         internal static void CreateShortcutFile(string lnkPath, string targetPath, string workingDir, string description, string mode, string arguments)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(lnkPath));
-            string ps =
-                "$ErrorActionPreference = 'Stop'; " +
-                "$ws = New-Object -ComObject WScript.Shell; " +
-                "$sc = $ws.CreateShortcut('" + lnkPath.Replace("'", "''") + "'); " +
-                "$sc.TargetPath = '" + targetPath.Replace("'", "''") + "'; " +
-                (!string.IsNullOrEmpty(arguments) ? "$sc.Arguments = '" + arguments.Replace("'", "''") + "'; " : "") +
-                "$sc.WorkingDirectory = '" + workingDir.Replace("'", "''") + "'; " +
-                "$sc.Description = '" + description.Replace("'", "''") + "'; " +
-                "$sc.Save()";
-            string outText;
-            int rc = RunPsHidden(ps, 15000, out outText);
-            if (rc != 0 || !File.Exists(lnkPath))
-                throw new InvalidOperationException("Failed to create Start Menu shortcut: " + outText);
+            object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+            object link = null;
+            try
+            {
+                link = shell.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+                Action<string, string> set = delegate(string name, string value) { link.GetType().InvokeMember(name, BindingFlags.SetProperty, null, link, new object[] { value }); };
+                set("TargetPath", targetPath);
+                if (!string.IsNullOrEmpty(arguments)) set("Arguments", arguments);
+                set("WorkingDirectory", workingDir);
+                set("Description", description);
+                link.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
+            }
+            catch (TargetInvocationException ex)
+            {
+                throw new InvalidOperationException("Failed to create Start Menu shortcut: " + (ex.InnerException ?? ex).Message, ex);
+            }
+            finally
+            {
+                if (link != null) Marshal.FinalReleaseComObject(link);
+                Marshal.FinalReleaseComObject(shell);
+            }
+            if (!File.Exists(lnkPath)) throw new InvalidOperationException("Failed to create Start Menu shortcut " + lnkPath);
             PatchShortcutRunAsFlag(lnkPath, string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase));
         }
 
@@ -2131,12 +2131,12 @@ namespace MuseUnleashedSetup
         {
             string outText;
             // Launch Tray via scheduled task MuseBridge-Login so sandbox runs strictly Limited!
-            RunHidden(@"C:\Windows\System32\schtasks.exe", "/run /tn \"MuseBridge-Login\"", 15000, out outText, null);
+            RunHidden(WinTools.InSystem("schtasks.exe"), "/run /tn \"MuseBridge-Login\"", 15000, out outText, null);
 
             bool ready = false;
-            for (int i = 0; i < 30; i++)
+            for (DateTime end = DateTime.UtcNow.AddSeconds(90); !ready && DateTime.UtcNow < end; )
             {
-                Thread.Sleep(2000);
+                Thread.Sleep(500);
                 try
                 {
                     HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://" + tsIp + ":" + port + "/login");
@@ -2144,7 +2144,7 @@ namespace MuseUnleashedSetup
                     req.Proxy = null;
                     using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                     {
-                        if (resp.StatusCode == HttpStatusCode.OK) { ready = true; break; }
+                        ready = resp.StatusCode == HttpStatusCode.OK;
                     }
                 }
                 catch { }

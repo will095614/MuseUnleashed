@@ -18,8 +18,8 @@
 //     /reference:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Drawing.dll \
 //     /reference:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Web.Extensions.dll \
 //     /reference:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Management.dll \
-//     MuseBridgeTray.cs TrayStrings.cs TextMask.cs UiTheme.cs UiLayout.cs UiControls.cs CommandHistory.cs \
-//     TrayHandoffServer.cs CompanionForm.cs
+//     MuseBridgeTray.cs TrayStrings.cs TextMask.cs WinTools.cs UiTheme.cs UiLayout.cs UiControls.cs \
+//     CommandHistory.cs PairingServer.cs CompanionForm.cs
 // specs/install-manifest.json lists the same sources ("tray_sources"); scripts/check-docs.py compares every copy.
 
 using System;
@@ -165,6 +165,8 @@ namespace MuseBridgeTray
                 try { Core.Log("headless.log", "Unhandled exception: " + e.ExceptionObject); } catch { }
                 Environment.Exit(1);
             };
+            // Made for another Python on this PC, it would keep the one in our environment from starting.
+            Environment.SetEnvironmentVariable("PYTHONHOME", null);
 
             if (args.Length > 0 && args[0] == "--watchdog")
             {
@@ -289,15 +291,7 @@ namespace MuseBridgeTray
 
         static int RunSchtasks(string task)
         {
-            ProcessStartInfo psi = new ProcessStartInfo(@"C:\Windows\System32\schtasks.exe",
-                "/run /tn \"" + task + "\"");
-            psi.UseShellExecute = false;
-            psi.CreateNoWindow = true;
-            using (Process sp = Process.Start(psi))
-            {
-                sp.WaitForExit(15000);
-                try { return sp.ExitCode; } catch { return -1; }
-            }
+            return HiddenProgram.Run(WinTools.InSystem("schtasks.exe"), "/run /tn \"" + task + "\"", 15000).ExitCode;
         }
 
         static HashSet<int> UiTrayPids(int self)
@@ -947,19 +941,11 @@ namespace MuseBridgeTray
             cachedBindIpSec = -10000;
         }
 
+        // The IPv4 address that the server on our port listens on, or null.
         public static string GetListeningIp()
         {
-            try
-            {
-                IPEndPoint[] listeners =
-                    System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
-                foreach (IPEndPoint ep in listeners)
-                {
-                    if (ep.Port == Port && ep.AddressFamily == AddressFamily.InterNetwork)
-                        return ep.Address.ToString();
-                }
-            }
-            catch { }
+            foreach (TcpPorts.Listener l in TcpPorts.On(Port))
+                if (l.Address.AddressFamily == AddressFamily.InterNetwork) return l.Address.ToString();
             return null;
         }
 
@@ -1029,12 +1015,16 @@ namespace MuseBridgeTray
             return "heartbeat-" + mode + ".txt";
         }
 
+        static readonly int ownPid = OwnPid();
+
+        static int OwnPid() { using (Process p = Process.GetCurrentProcess()) return p.Id; }
+
         public static void WriteHeartbeat()
         {
             try
             {
                 File.WriteAllText(Path.Combine(BaseDir, HeartbeatFileName(ProcessMode)),
-                    "pid=" + Process.GetCurrentProcess().Id + " mode=" + ProcessMode + " " +
+                    "pid=" + ownPid + " mode=" + ProcessMode + " " +
                     DateTime.UtcNow.ToString("o"));
             }
             catch { }
@@ -1187,62 +1177,12 @@ namespace MuseBridgeTray
             }
         }
 
-        // onProgress is for check-all.py, which reports "PROGRESS 2/6" lines when it is asked to.
         public static int RunCaptureStreamsWithExitCode(string exe, string args, int timeoutMs, out string stdout, out string stderr, Action<int, int> onProgress = null)
         {
-            stdout = "";
-            stderr = "";
-            try
-            {
-                ProcessStartInfo psi = new ProcessStartInfo(exe, args);
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-                psi.StandardOutputEncoding = Encoding.UTF8;
-                psi.StandardErrorEncoding = Encoding.UTF8;
-                if (onProgress != null) psi.EnvironmentVariables["MUSE_CHECK_PROGRESS"] = "1";
-                StringBuilder outSb = new StringBuilder();
-                StringBuilder errSb = new StringBuilder();
-                int rc = -1;
-                using (Process p = new Process())
-                {
-                    p.StartInfo = psi;
-                    p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
-                    { if (e.Data != null) { lock (outSb) outSb.AppendLine(e.Data); } };
-                    p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
-                    {
-                        if (e.Data == null) return;
-                        Match step = onProgress != null ? Regex.Match(e.Data, @"^PROGRESS (\d{1,3})/(\d{1,3})$") : Match.Empty;
-                        if (step.Success) onProgress(int.Parse(step.Groups[1].Value), int.Parse(step.Groups[2].Value));
-                        else lock (errSb) errSb.AppendLine(e.Data);
-                    };
-                    p.Start();
-                    p.BeginOutputReadLine();
-                    p.BeginErrorReadLine();
-                    if (!p.WaitForExit(timeoutMs))
-                    {
-                        try { p.Kill(); } catch { }
-                        p.WaitForExit(3000);
-                        rc = -2;
-                    }
-                    else
-                    {
-                        p.WaitForExit();
-                        rc = p.ExitCode;
-                    }
-                    try { p.CancelOutputRead(); } catch { }
-                    try { p.CancelErrorRead(); } catch { }
-                }
-                lock (outSb) stdout = outSb.ToString();
-                lock (errSb) stderr = errSb.ToString();
-                return rc;
-            }
-            catch (Exception ex)
-            {
-                stderr = ex.Message;
-                return -1;
-            }
+            ProgramResult r = HiddenProgram.Run(exe, args, timeoutMs, null, onProgress);
+            stdout = r.Output;
+            stderr = r.Errors;
+            return r.ExitCode;
         }
 
         public static int RunCaptureWithExitCode(string exe, string args, int timeoutMs, out string output)
@@ -1318,7 +1258,7 @@ namespace MuseBridgeTray
         {
             string stdout;
             string stderr;
-            RunCaptureStreamsWithExitCode(TailscaleExe, "status --json", 10000, out stdout, out stderr);
+            RunCaptureStreamsWithExitCode(TailscaleExe, "status --json --peers=false", 10000, out stdout, out stderr);
             return stdout;
         }
 
@@ -1438,7 +1378,7 @@ namespace MuseBridgeTray
                     }
                     if (IsUserStopped()) return false;
                     Log(logFile, "Tailscale service not responding (" + state + "), starting service");
-                    RunCapture("sc.exe", "start Tailscale", 20000);
+                    RunCapture(WinTools.InSystem("sc.exe"), "start Tailscale", 20000);
                     Thread.Sleep(3000);
                     if (IsUserStopped()) return false;
                     json = GetStatusJson();
@@ -1448,8 +1388,8 @@ namespace MuseBridgeTray
                     {
                         if (IsUserStopped()) return false;
                         Log(logFile, "Tailscale service still down, resetting start type to auto");
-                        RunCapture("sc.exe", "config Tailscale start= auto", 15000);
-                        RunCapture("sc.exe", "start Tailscale", 20000);
+                        RunCapture(WinTools.InSystem("sc.exe"), "config Tailscale start= auto", 15000);
+                        RunCapture(WinTools.InSystem("sc.exe"), "start Tailscale", 20000);
                         Thread.Sleep(3000);
                         if (IsUserStopped()) return false;
                         json = GetStatusJson();
@@ -1493,44 +1433,19 @@ namespace MuseBridgeTray
         }
 
         // ---------- Jupyter ----------
-        public static bool PortListening()
-        {
-            try
-            {
-                IPEndPoint[] listeners =
-                    System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
-                foreach (IPEndPoint ep in listeners)
-                {
-                    if (ep.Port == Port) return true;
-                }
-                return false;
-            }
-            catch { return false; }
-        }
+        public static bool PortListening() { return TcpPorts.On(Port).Count > 0; }
 
+        // The program that listens on our port, preferably on our own Tailscale address, or -1.
         public static int FindPidByPort()
         {
-            string s = RunCapture("netstat.exe", "-ano", 15000);
-            string[] lines = s.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
-            string preferredAddr = !string.IsNullOrEmpty(cachedBindIp) ? (cachedBindIp + ":" + Port) : null;
-            int fallbackPid = -1;
-            foreach (string line in lines)
+            string ours = cachedBindIp;
+            int other = -1;
+            foreach (TcpPorts.Listener l in TcpPorts.On(Port))
             {
-                string[] parts = line.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 5 && parts[0] == "TCP" &&
-                    parts[1].EndsWith(":" + Port) && parts[3] == "LISTENING")
-                {
-                    int pid;
-                    if (int.TryParse(parts[4], out pid))
-                    {
-                        if (preferredAddr != null &&
-                            string.Equals(parts[1], preferredAddr, StringComparison.OrdinalIgnoreCase))
-                            return pid;
-                        if (fallbackPid <= 0) fallbackPid = pid;
-                    }
-                }
+                if (ours != null && l.Address.ToString() == ours) return l.Pid;
+                if (other <= 0) other = l.Pid;
             }
-            return fallbackPid;
+            return other;
         }
 
         static string GetVenvBaseHome(string venvDir)
@@ -1556,93 +1471,97 @@ namespace MuseBridgeTray
             return null;
         }
 
-        public static bool IsOurJupyterPid(int pid, out string ownerExe)
+        // A program that was recognized as our Jupyter. Windows gives the numbers of finished programs to new
+        // ones, so the start time belongs to it.
+        class KnownServer
         {
-            ownerExe = null;
-            if (pid <= 0) return false;
-            try
-            {
-                string fullJupyterExe = Path.GetFullPath(JupyterExe);
-                string venvDir = Path.GetDirectoryName(Path.GetDirectoryName(fullJupyterExe));
-                if (!string.IsNullOrEmpty(venvDir)) venvDir = venvDir.TrimEnd('\\');
-                string venvPrefix = !string.IsNullOrEmpty(venvDir) ? (venvDir + Path.DirectorySeparatorChar) : null;
-                string venvScriptsPrefix = !string.IsNullOrEmpty(venvDir)
-                    ? (Path.Combine(venvDir, "Scripts") + Path.DirectorySeparatorChar)
-                    : null;
-                string venvBaseHome = GetVenvBaseHome(venvDir);
+            public int Pid;
+            public DateTime Started;
+        }
+        static volatile KnownServer knownServer;
 
-                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
-                    "SELECT ExecutablePath, CommandLine FROM Win32_Process WHERE ProcessId = " + pid))
-                {
-                    foreach (ManagementObject mo in searcher.Get())
-                    {
-                        object ep = mo["ExecutablePath"];
-                        object cl = mo["CommandLine"];
-                        ownerExe = ep != null ? ep.ToString() : null;
-                        string cmd = cl != null ? cl.ToString() : "";
-                        if (string.IsNullOrEmpty(ownerExe)) return false;
-
-                        string normExe = Path.GetFullPath(ownerExe);
-                        string exeDir = Path.GetDirectoryName(normExe);
-                        if (!string.IsNullOrEmpty(exeDir)) exeDir = exeDir.TrimEnd('\\');
-                        string exeName = Path.GetFileName(normExe);
-
-                        bool exeInVenv = venvPrefix != null &&
-                            normExe.StartsWith(venvPrefix, StringComparison.OrdinalIgnoreCase);
-                        bool exeIsPython =
-                            string.Equals(exeName, "python.exe", StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(exeName, "pythonw.exe", StringComparison.OrdinalIgnoreCase);
-                        bool exeIsVenvBasePython = exeIsPython && (
-                            string.IsNullOrEmpty(venvBaseHome) ||
-                            string.Equals(exeDir, venvBaseHome, StringComparison.OrdinalIgnoreCase));
-
-                        if (!exeInVenv && !exeIsVenvBasePython) return false;
-
-                        if (venvScriptsPrefix != null &&
-                            normExe.StartsWith(venvScriptsPrefix, StringComparison.OrdinalIgnoreCase) &&
-                            exeName.StartsWith("jupyter", StringComparison.OrdinalIgnoreCase))
-                            return true;
-
-                        bool cmdHasVenv =
-                            (venvPrefix != null && cmd.IndexOf(venvPrefix, StringComparison.OrdinalIgnoreCase) >= 0) ||
-                            cmd.IndexOf(fullJupyterExe, StringComparison.OrdinalIgnoreCase) >= 0;
-                        bool cmdIsJupyter =
-                            cmd.IndexOf("jupyter-lab", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            cmd.IndexOf("jupyter.exe", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            cmd.IndexOf("jupyterlab", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            cmd.IndexOf("jupyter_server", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            (venvScriptsPrefix != null &&
-                             cmd.IndexOf(venvScriptsPrefix + "jupyter", StringComparison.OrdinalIgnoreCase) >= 0);
-
-                        return (exeInVenv || cmdHasVenv) && cmdIsJupyter;
-                    }
-                }
-            }
-            catch { }
-            return false;
+        static DateTime StartTimeOf(int pid)
+        {
+            try { using (Process p = Process.GetProcessById(pid)) return p.StartTime; }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { } // Not allowed to look
+            return DateTime.MinValue;
         }
 
+        // Asking Windows for the command line of another program is slow and this is needed every few seconds,
+        // so the answer is remembered for as long as that program runs.
         public static bool IsOurJupyterPid(int pid)
         {
-            string ignored;
-            return IsOurJupyterPid(pid, out ignored);
+            if (pid <= 0) return false;
+            DateTime started = StartTimeOf(pid);
+            KnownServer known = knownServer;
+            if (known != null && known.Pid == pid && known.Started == started) return true;
+            if (!LooksLikeOurJupyter(pid)) return false;
+            knownServer = started != DateTime.MinValue ? new KnownServer { Pid = pid, Started = started } : null;
+            return true;
         }
 
-        public static bool JupyterProcessExists()
+        static bool StartsWith(string text, string prefix) { return text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase); }
+        static bool Contains(string text, string part) { return text.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0; }
+
+        static string VenvDir { get { return Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(JupyterExe))).TrimEnd('\\'); } }
+
+        static bool LooksLikeOurJupyter(int pid)
         {
             try
             {
-                Process[] a = Process.GetProcessesByName("jupyter-lab");
-                bool found = a.Length > 0;
-                foreach (Process p in a) p.Dispose();
-                if (found) return true;
-                Process[] b = Process.GetProcessesByName("jupyter");
-                found = b.Length > 0;
-                foreach (Process p in b) p.Dispose();
-                return found;
+                using (ManagementObjectSearcher search = new ManagementObjectSearcher("SELECT ExecutablePath, CommandLine FROM Win32_Process WHERE ProcessId = " + pid))
+                using (ManagementObjectCollection found = search.Get())
+                    foreach (ManagementObject o in found)
+                        using (o) return LooksLikeOurJupyter(o["ExecutablePath"] as string, o["CommandLine"] as string);
             }
-            catch { }
+            catch (ManagementException) { }
+            catch (COMException) { }
+            catch (UnauthorizedAccessException) { }
             return false;
+        }
+
+        // Either a program inside our Python environment, or the Python it was made from running our Jupyter.
+        internal static bool LooksLikeOurJupyter(string exe, string command)
+        {
+            if (string.IsNullOrEmpty(exe)) return false;
+            command = command ?? "";
+            string venv = VenvDir + "\\", scripts = venv + "Scripts\\", name = Path.GetFileName(exe);
+            bool inVenv = StartsWith(exe, venv);
+            if (!inVenv)
+            {
+                string home = GetVenvBaseHome(VenvDir);
+                bool python = StartsWith(name, "python.") || StartsWith(name, "pythonw.");
+                bool ourPython = string.IsNullOrEmpty(home) || string.Equals(Path.GetDirectoryName(exe), home, StringComparison.OrdinalIgnoreCase);
+                if (!python || !ourPython || !Contains(command, venv)) return false;
+            }
+            else if (StartsWith(exe, scripts + "jupyter")) return true;
+            return Contains(command, "jupyter-lab") || Contains(command, "jupyter.exe") || Contains(command, "jupyterlab") ||
+                Contains(command, "jupyter_server") || Contains(command, scripts + "jupyter");
+        }
+
+        // Is a Jupyter of this installation starting up right now? Somebody else's Jupyter does not count.
+        public static bool JupyterProcessExists()
+        {
+            bool any = false;
+            foreach (string name in new string[] { "jupyter-lab", "jupyter" })
+                foreach (Process p in Process.GetProcessesByName(name)) using (p) any = true;
+            if (!any) return false;
+            try
+            {
+                using (ManagementObjectSearcher search = new ManagementObjectSearcher("SELECT ExecutablePath FROM Win32_Process WHERE Name = 'jupyter-lab.exe' OR Name = 'jupyter.exe'"))
+                using (ManagementObjectCollection found = search.Get())
+                    foreach (ManagementObject o in found)
+                        using (o)
+                        {
+                            // Windows hides the path of programs with more rights than ours. Ours never has more.
+                            if (StartsWith(o["ExecutablePath"] as string ?? "", VenvDir + "\\")) return true;
+                        }
+                return false;
+            }
+            catch (ManagementException) { return true; }
+            catch (COMException) { return true; }
         }
 
         static bool ProbeHttp(string path)
@@ -1689,28 +1608,8 @@ namespace MuseBridgeTray
             catch { return false; }
         }
 
-        public static bool JupyterHealthy()
-        {
-            int ownerPid; string ownerExe;
-            if (!PortOwnerIsOurJupyter(out ownerPid, out ownerExe)) return false;
-            return ProbeHttp("/login");
-        }
-
-        public static bool PortOwnerIsOurJupyter(out int ownerPid, out string ownerExe)
-        {
-            ownerPid = FindPidByPort();
-            ownerExe = null;
-            if (ownerPid <= 0) return false;
-            return IsOurJupyterPid(ownerPid, out ownerExe);
-        }
-
-        public static bool IsOurJupyter()
-        {
-            int ownerPid; string ownerExe;
-            if (!PortOwnerIsOurJupyter(out ownerPid, out ownerExe)) return false;
-            if (ProbeHttp("/api/status")) return true;
-            return ProbeHttp("/login");
-        }
+        // Our Jupyter is the one on the port, and it answers.
+        public static bool JupyterHealthy() { return IsOurJupyterPid(FindPidByPort()) && ProbeHttp("/login"); }
 
         public static Process StartJupyterGuarded(string logFile, out bool adopted, out bool conflict)
         {
@@ -1733,7 +1632,7 @@ namespace MuseBridgeTray
                     Log(logFile, "Port " + Port + " is listening but no Tailscale bind IP is available; waiting for Tailscale");
                     return null;
                 }
-                if (IsOurJupyter())
+                if (JupyterHealthy())
                 {
                     Log(logFile, "Adopted existing verified Jupyter on port " + Port);
                     adopted = true;
@@ -1753,7 +1652,7 @@ namespace MuseBridgeTray
                     if (PortListening())
                     {
                         if (string.IsNullOrEmpty(GetBindIp())) return null;
-                        if (IsOurJupyter()) { adopted = true; return null; }
+                        if (JupyterHealthy()) { adopted = true; return null; }
                         conflict = true;
                         return null;
                     }
@@ -1790,14 +1689,19 @@ namespace MuseBridgeTray
             for (int i = quotedRootDir.Length - 1; i >= 0 && quotedRootDir[i] == '\\'; i--) trailingSlashes++;
             if (trailingSlashes > 0) quotedRootDir += new string('\\', trailingSlashes);
 
+            // "jupyter lab" only starts jupyter-lab and waits for it. Starting that directly saves three
+            // programs that would stay in memory.
+            string lab = Path.Combine(Path.GetDirectoryName(JupyterExe), "jupyter-lab.exe");
+            string start = File.Exists(lab) ? "\"" + lab + "\"" : "\"" + JupyterExe + "\" lab";
+
             // Hardened CLI flags: IPv4 Tailscale bind only, no browser, no port retry,
             // terminals disabled, token auth disabled (locked password only).
-            string cmdArgs = "/c \"\"" + JupyterExe + "\" lab --ip=" + bindIp + " --port=" + Port +
+            string cmdArgs = "/c \"" + start + " --ip=" + bindIp + " --port=" + Port +
                 " --no-browser --ServerApp.port_retries=0 --ServerApp.terminals_enabled=False" +
                 " --IdentityProvider.token=\"\" --ServerApp.root_dir=\"" + quotedRootDir +
                 "\" >> \"" + Path.Combine(BaseDir, "jupyter.log") + "\" 2>&1\"";
 
-            ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", cmdArgs);
+            ProcessStartInfo psi = new ProcessStartInfo(WinTools.InSystem("cmd.exe"), cmdArgs);
             psi.WorkingDirectory = BaseDir;
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
@@ -1855,7 +1759,7 @@ namespace MuseBridgeTray
         {
             if (pid <= 0) return;
             Log(logFile, "Killing pid " + pid);
-            RunCapture("taskkill.exe", "/PID " + pid + " /T /F", 20000);
+            RunCapture(WinTools.InSystem("taskkill.exe"), "/PID " + pid + " /T /F", 20000);
         }
 
         public static bool KillPortOwnerIfJupyter(string logFile)
@@ -1909,9 +1813,8 @@ namespace MuseBridgeTray
             try
             {
                 int uiPid; long ticks; double age;
-                int self = Process.GetCurrentProcess().Id;
                 if (TryReadHeartbeat("ui", out uiPid, out ticks, out age) &&
-                    uiPid > 0 && uiPid != self && age >= -60 && age < 120)
+                    uiPid > 0 && uiPid != ownPid && age >= -60 && age < 120)
                 {
                     using (Process p = Process.GetProcessById(uiPid))
                     {
@@ -2261,11 +2164,9 @@ namespace MuseBridgeTray
                 {
                     EventWaitHandle ev = showWindowEvent;
                     if (ev == null) break;
-                    if (ev.WaitOne(1000))
-                    {
-                        if (exiting) break;
-                        SafeUiBeginInvoke(delegate { OpenCompanionTab(CompanionTab.Current); });
-                    }
+                    ev.WaitOne(); // ExitApp sets it too, after exiting.
+                    if (exiting) break;
+                    SafeUiBeginInvoke(delegate { OpenCompanionTab(CompanionTab.Current); });
                 }
                 catch { break; }
             }
@@ -2524,7 +2425,7 @@ namespace MuseBridgeTray
                     {
                         Core.Log(LogFile, "Port " + Core.Port + " listening but no Tailscale IP yet; waiting");
                     }
-                    else if (Core.IsOurJupyter())
+                    else if (Core.JupyterHealthy())
                     {
                         monListening = true;
                         bindFailed = false;
@@ -2673,15 +2574,15 @@ namespace MuseBridgeTray
                 {
                     Core.Log(LogFile, "User requested Tailscale service restart");
                     SetState("tsdown", TrayStrings.T("StateRestartingTs"), false);
-                    Core.RunCapture("sc.exe", "stop Tailscale", 30000);
+                    Core.RunCapture(WinTools.InSystem("sc.exe"), "stop Tailscale", 30000);
                     for (int i = 0; i < 15; i++)
                     {
                         if (exiting || Core.IsUserStopped()) return;
-                        if (Core.RunCapture("sc.exe", "query Tailscale", 5000).IndexOf("STOPPED", StringComparison.OrdinalIgnoreCase) >= 0) break;
+                        if (Core.RunCapture(WinTools.InSystem("sc.exe"), "query Tailscale", 5000).IndexOf("STOPPED", StringComparison.OrdinalIgnoreCase) >= 0) break;
                         Thread.Sleep(1000);
                     }
                     if (exiting || Core.IsUserStopped()) return;
-                    Core.RunCapture("sc.exe", "start Tailscale", 30000);
+                    Core.RunCapture(WinTools.InSystem("sc.exe"), "start Tailscale", 30000);
                     Core.InvalidateBindIpCache();
 
                     string json = ""; bool online = false; bool tsUpTried = false;
@@ -2845,7 +2746,7 @@ namespace MuseBridgeTray
                     }
                 }
                 catch (Exception ex) { Core.Log(LogFile, "MonitorLoop error: " + ex.Message); }
-                Thread.Sleep(250);
+                Thread.Sleep(1000);
             }
         }
 

@@ -52,11 +52,12 @@ try {
         (Join-Path $RepoRoot 'MuseBridge\MuseBridgeTray.cs'),
         (Join-Path $RepoRoot 'MuseBridge\TrayStrings.cs'),
         (Join-Path $RepoRoot 'MuseBridge\TextMask.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\WinTools.cs'),
         (Join-Path $RepoRoot 'MuseBridge\UiTheme.cs'),
         (Join-Path $RepoRoot 'MuseBridge\UiLayout.cs'),
         (Join-Path $RepoRoot 'MuseBridge\UiControls.cs'),
         (Join-Path $RepoRoot 'MuseBridge\CommandHistory.cs'),
-        (Join-Path $RepoRoot 'MuseBridge\TrayHandoffServer.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\PairingServer.cs'),
         (Join-Path $RepoRoot 'MuseBridge\CompanionForm.cs')
     )
     $trayArgs = @(
@@ -180,11 +181,12 @@ namespace MuseUnleashedSetup
         $genBuildInfo,
         (Join-Path $installerDir 'UiStrings.cs'),
         (Join-Path $RepoRoot 'MuseBridge\TextMask.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\WinTools.cs'),
         (Join-Path $RepoRoot 'MuseBridge\UiTheme.cs'),
         (Join-Path $RepoRoot 'MuseBridge\UiLayout.cs'),
         (Join-Path $RepoRoot 'MuseBridge\UiControls.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\PairingServer.cs'),
         (Join-Path $installerDir 'Preflight.cs'),
-        (Join-Path $installerDir 'HandoffServer.cs'),
         (Join-Path $installerDir 'InstallEngine.cs'),
         (Join-Path $installerDir 'WizardForm.cs'),
         (Join-Path $installerDir 'Program.cs')

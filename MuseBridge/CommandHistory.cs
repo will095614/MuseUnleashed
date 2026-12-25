@@ -29,25 +29,26 @@ namespace MuseBridgeTray
         public long Milliseconds = -1;
         public int TruncatedFrom;
 
-        // First line that says something, for list rows.
-        public string Summary
+        string summary;
+
+        // First line that says something, for list rows. Rows ask for it whenever they are drawn.
+        public string Summary { get { return summary ?? (summary = FirstTellingLine()); } }
+
+        string FirstTellingLine()
         {
-            get
+            string fallback = "";
+            foreach (string raw in Code.Split('\n'))
             {
-                string fallback = "";
-                foreach (string raw in Code.Split('\n'))
-                {
-                    string line = raw.Trim();
-                    if (line.Length == 0) continue;
-                    if (fallback.Length == 0) fallback = line;
-                    if (line.StartsWith("#", StringComparison.Ordinal) ||
-                        line.StartsWith("import ", StringComparison.Ordinal) ||
-                        (line.StartsWith("from ", StringComparison.Ordinal) && line.IndexOf(" import ", StringComparison.Ordinal) > 0))
-                        continue;
-                    return line;
-                }
-                return fallback;
+                string line = raw.Trim();
+                if (line.Length == 0) continue;
+                if (fallback.Length == 0) fallback = line;
+                if (line.StartsWith("#", StringComparison.Ordinal) ||
+                    line.StartsWith("import ", StringComparison.Ordinal) ||
+                    (line.StartsWith("from ", StringComparison.Ordinal) && line.IndexOf(" import ", StringComparison.Ordinal) > 0))
+                    continue;
+                return line;
             }
+            return fallback;
         }
 
         // What screen readers announce for a list row.
@@ -71,6 +72,8 @@ namespace MuseBridgeTray
         const string StatusName = "recorder-status.json";
         static readonly string[] LogNamesNewestFirst = new string[] { LogName, "commands.1.jsonl", "commands.2.jsonl" };
         public const int MaxEntries = 500;
+        // How much of the end of the log is read. The first part is enough for the list on most PCs.
+        const long FirstReadBytes = 512 * 1024;
         const long MaxReadBytes = 8L * 1024 * 1024;
 
         static JavaScriptSerializer NewSerializer()
@@ -126,10 +129,22 @@ namespace MuseBridgeTray
         // Newest first. Throws UnauthorizedAccessException when this account may not read the folder.
         public static List<CommandEntry> Load(string dir, RecorderState recorder)
         {
+            List<CommandEntry> newest = Load(dir, recorder, FirstReadBytes);
+            if (newest.Count >= MaxEntries) return newest;
+            long stored = 0;
+            foreach (string name in LogNamesNewestFirst)
+            {
+                FileInfo file = new FileInfo(Path.Combine(dir, name));
+                if (file.Exists) stored += file.Length;
+            }
+            return stored > FirstReadBytes ? Load(dir, recorder, MaxReadBytes) : newest;
+        }
+
+        static List<CommandEntry> Load(string dir, RecorderState recorder, long budget)
+        {
             List<CommandEntry> result = new List<CommandEntry>();
             Dictionary<string, Dictionary<string, object>> ends = new Dictionary<string, Dictionary<string, object>>();
             JavaScriptSerializer ser = NewSerializer();
-            long budget = MaxReadBytes;
             foreach (string name in LogNamesNewestFirst)
             {
                 string path = Path.Combine(dir, name);

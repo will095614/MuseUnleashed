@@ -17,7 +17,7 @@ Every step verifies **actual system state** (running process, bound Tailscale IP
 ## Supported platforms & pre-execution disclosures
 
 - **Supported:** Windows 10 / Windows 11 **x64** personal PCs. **Arm64 and x86 are detected and blocked in `preflight`** before modifying the system.
-- **Administrator privileges:** Required once during installation in both modes (to register firewall rules and scheduled tasks). In Sandbox mode, all scheduled tasks and runtime processes run **Limited** (non-elevated). When elevated under a different administrator account, Setup resolves the actual interactive desktop user (`explorer.exe` owner SID -> `ProfileList`) so paths and scheduled tasks belong to the interactive user.
+- **Administrator privileges:** Required once during installation in both modes (to register firewall rules and scheduled tasks). In Sandbox mode, all scheduled tasks and runtime processes run **Limited** (non-elevated). When elevated under a different administrator account, Setup resolves the actual interactive desktop user (owner SID of `explorer.exe` in the same Windows session -> `ProfileList`) so paths and scheduled tasks belong to the interactive user.
 - **Estimated footprint & network:** ~350 MB download, ~900 MB disk (1,500 MB free required). Official downloads only (`python.org`, `pkgs.tailscale.com`, PyPI) with Authenticode signature verification before running. Zero telemetry.
 - **Official Meta Muse Windows app (`Facebook.Muse`):** Detected in `preflight` for **informational display only** (never blocks).
 
@@ -44,19 +44,20 @@ Every step verifies **actual system state** (running process, bound Tailscale IP
 ### Step 1 (`python`): Native Python 3.11+ runtime
 
 - Locates native non-Anaconda, non-Microsoft-Store-stub Python 3.11+.
-- If absent, downloads the official installer from `https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe`, verifies Authenticode signature (`Python Software Foundation`) before running silently headless (`InstallAllUsers=1` so the runtime is readable by the interactive desktop user even when Setup is elevated under a separate admin account), and logs the actual version.
+- If absent, downloads the official installer from `https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe` into a temporary folder that only administrators can change, verifies Authenticode signature (`Python Software Foundation`) before running silently headless (`InstallAllUsers=1` so the runtime is readable by the interactive desktop user even when Setup is elevated under a separate admin account), and logs the actual version.
 - **Verification:** `python --version` succeeds (`>= 3.11`), base is not Anaconda/Miniconda, and `-m venv` works.
 
 ### Step 2 (`tailscale`): Tailscale client and Tailnet IP
 
-- Locates `C:\Program Files\Tailscale\tailscale.exe`; if absent, downloads official MSI from `https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi`, verifies Authenticode signature (`Tailscale Inc.`), and installs silently (`/qn /norestart`).
+- Locates `C:\Program Files\Tailscale\tailscale.exe`; if absent, downloads official MSI from `https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi` into the same kind of closed folder, verifies Authenticode signature (`Tailscale Inc.`), and installs silently (`/qn /norestart`).
 - Ensures `Tailscale` service is `auto` and running; applies `tailscale set --unattended=true` without modifying exit nodes, subnet routes, DNS, or enabling Funnel/Serve.
+- A service that has only just started reports `NoState` or `Starting` first. Setup waits for it to settle, so nobody who is already signed in is asked again. If the PC was disconnected (`Stopped`), Setup runs plain `tailscale up`, which keeps all other settings.
 - If `BackendState == NeedsLogin`, triggers user sign-in and waits until `Self.Online == true` and `tailscale ip -4` returns a `100.64.0.0/10` IPv4 address.
 - **Verification:** Service running/auto, `BackendState == Running`, `Self.Online == true`, valid IPv4 in `100.64.0.0/10`.
 
 ### Step 3 (`venv_jupyter`): Isolated Python venv, JupyterLab, and isolated `JupyterConfig`
 
-- Creates `<InstallRoot>\jupyter-env`, installs `jupyterlab` + `ipykernel` (unpinned to follow current releases; see update guidance), and registers `python3` kernelspec with `--prefix <InstallRoot>\jupyter-env`.
+- Creates `<InstallRoot>\jupyter-env`, installs `jupyterlab` + `ipykernel` (the current releases at that moment; a later update keeps the installed versions), and registers `python3` kernelspec with `--prefix <InstallRoot>\jupyter-env`.
 - Moves any shadowing `%APPDATA%\jupyter\kernels\python3` to `%APPDATA%\jupyter\python3-kernelspec.bak` (reversible).
 - Generates `<InstallRoot>\MuseBridge\JupyterConfig\jupyter_server_config.json` and `jupyter_server_config.py` using `build_jupyter_config.py` (`JUPYTER_CONFIG_DIR`, never polluting `%USERPROFILE%\.jupyter`): disables terminals (`terminals_enabled=False`), disables token auth (`token=""`), preserves XSRF/origin checks, wires `SandboxContentsManager` in Sandbox mode, and turns on the command history recorder (`command_log.py`).
 - **Verification:** Venv `python.exe` and `jupyter.exe` answer, `kernelspec list --json` points inside `jupyter-env`, base prefix is not Anaconda/Miniconda, and isolated config passes verification.
@@ -69,8 +70,8 @@ Every step verifies **actual system state** (running process, bound Tailscale IP
 
 ### Step 5 (`tray_and_acl`): Tray deployment, settings v2, Start Menu shortcut, and strict ACLs
 
-- Stops existing Tray/venv Jupyter safely while `watchdog_pause_until.txt` is active.
-- Compiles all 9 Tray source files (`MuseBridgeTray.cs`, `TrayStrings.cs`, `TextMask.cs`, `UiTheme.cs`, `UiLayout.cs`, `UiControls.cs`, `CommandHistory.cs`, `TrayHandoffServer.cs`, `CompanionForm.cs`; `tray_sources` in the manifest) locally with `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` (`/codepage:65001`, `/win32manifest:MuseBridgeTray.manifest` for sharp text at any display scale, `/win32icon`, embedded icon `/resource`s, and all 4 full `/reference:` paths). If `csc.exe` is missing, deploys the SHA-256-verified embedded precompiled `MuseBridgeTray.exe`.
+- Stops existing Tray/venv Jupyter safely while `watchdog_pause_until.txt` is active. Only programs that run from `jupyter-env` are stopped, not an editor that has one of its files open.
+- Compiles all 10 Tray source files (`MuseBridgeTray.cs`, `TrayStrings.cs`, `TextMask.cs`, `WinTools.cs`, `UiTheme.cs`, `UiLayout.cs`, `UiControls.cs`, `CommandHistory.cs`, `PairingServer.cs`, `CompanionForm.cs`; `tray_sources` in the manifest) locally with `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` (`/codepage:65001`, `/win32manifest:MuseBridgeTray.manifest` for sharp text at any display scale, `/win32icon`, embedded icon `/resource`s, and all 4 full `/reference:` paths). If `csc.exe` is missing, deploys the SHA-256-verified embedded precompiled `MuseBridgeTray.exe`.
 - Writes/merges `<InstallRoot>\MuseBridge\Tray\MuseBridgeTray.settings.json` (`SchemaVersion: 2`, preserving custom keys, setting `UserProfile`, `Mode`, `SandboxDir`, `Port`, `HasBootTask`, `JupyterConfigDir`, `BuildCommit`, `Language`).
 - Creates Start Menu shortcut `MuseUnleashed\Start MuseUnleashed.lnk` passing `--show` so manual launch opens the Companion App window directly (never in Startup; `MuseBridge-Login` runs without `--show` to stay silent in the tray; sets `SLDF_RUNAS_USER` in Full mode so manual launch elevates cleanly, and clears it in Sandbox mode so Sandbox never elevates) and removes legacy Desktop bats / Startup `MuseBridge.lnk`.
 - Creates `MuseBridge\CommandLog` for the command history. The recorder writes nothing until this folder exists with its final permissions.
@@ -102,7 +103,7 @@ Created and verified **before** Jupyter starts listening:
 ### Step 9 (`cloud_handoff`): Core Cloud Handoff & Tailscale key expiry
 
 - PC status (`[PASS]`) and Cloud status (`Waiting...`) are shown separately.
-- Primary: one-time PC-approved Tailnet pairing listener (`HandoffServer.cs` on `<tailscale-ip>:8887` with temporary `MuseBridge-Handoff-Temp` rule removed in `finally`), password-free trigger sentence, mutual 6-character code, single release on PC **Approve** click (anti-replay HTTP 410).
+- Primary: one-time PC-approved Tailnet pairing listener (`PairingServer.cs` on `<tailscale-ip>:8887` with temporary `MuseBridge-Handoff-Temp` rule removed in `finally`), password-free trigger sentence, mutual 6-character code, single release on PC **Approve** click (anti-replay HTTP 410).
 - Fallback: user attaches restricted-ACL `jupyter-password.txt` directly in Muse chat (never pastes password text).
 - Muse verifies live `driver.py` login + `kernel.py` execution and disables Tailscale 180-day key expiry on both PC and Muse VM in the cloud browser (confirming the user's Tailscale identity provider first).
 
@@ -136,7 +137,7 @@ The installer executes the exact ordered cleanup below (or run `scripts\install-
 2. **Stop Tray and venv Jupyter processes:**
    ```powershell
    Get-Process -Name "MuseBridgeTray" -ErrorAction SilentlyContinue | Stop-Process -Force
-   Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*\jupyter-env\*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+   Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*\jupyter-env\*' -or ($_.Name -like 'python*' -and $_.CommandLine -like '*\jupyter-env\*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
    ```
 3. **Delete all firewall rules (including any temp handoff rule):**
    ```powershell

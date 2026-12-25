@@ -25,7 +25,7 @@ def repo(*parts):
 TRAY_SOURCES = [repo("MuseBridge", n) for n in _MANIFEST["tray_sources"]]
 SHARED_SOURCES = [repo("MuseBridge", n) for n in _MANIFEST["setup_shared_sources"]]
 ENGINE_SOURCES = SHARED_SOURCES + [
-    repo("installer", n + ".cs") for n in ("BuildInfo", "UiStrings", "Preflight", "HandoffServer", "InstallEngine")
+    repo("installer", n + ".cs") for n in ("BuildInfo", "UiStrings", "Preflight", "InstallEngine")
 ]
 WIZARD_SOURCES = ENGINE_SOURCES + [repo("installer", "WizardForm.cs")]
 MANIFEST = repo("MuseBridge", "MuseBridgeTray.manifest")  # asInvoker, so tests never ask for administrator rights
@@ -60,6 +60,6 @@ def write_cs(path, source):
     return path
 
 
-def run_exe(args, timeout=60):
+def run_exe(args, timeout=60, **more):
     return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          creationflags=NO_WIN, timeout=timeout)
+                          creationflags=NO_WIN, timeout=timeout, **more)

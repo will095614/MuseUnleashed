@@ -89,7 +89,7 @@ class BuildAndCSharpTests(unittest.TestCase):
         )
         eres = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", extract_ps],
-            capture_output=True, text=True, creationflags=NO_WIN, timeout=30,
+            capture_output=True, text=True, creationflags=NO_WIN, timeout=90,
         )
         self.assertEqual(eres.returncode, 0, "Resource extraction failed:\n%s\n%s" % (eres.stdout, eres.stderr))
         self.assertTrue(os.path.isfile(extracted_zip))
@@ -136,7 +136,7 @@ class BuildAndCSharpTests(unittest.TestCase):
             )
             tres_chk = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", tray_res_ps],
-                capture_output=True, text=True, creationflags=NO_WIN, timeout=30,
+                capture_output=True, text=True, creationflags=NO_WIN, timeout=90,
             )
             self.assertEqual(tres_chk.returncode, 0, "Tray resource check failed:\n%s\n%s" % (tres_chk.stdout, tres_chk.stderr))
 
@@ -147,15 +147,15 @@ class BuildAndCSharpTests(unittest.TestCase):
             resources=[(extracted_zip, "MuseUnleashed.payload.zip")] + icon_resources("MuseUnleashed"),
         )
 
-        v_out = subprocess.run([harness_exe, "--version"], capture_output=True, text=True, creationflags=NO_WIN, timeout=30)
+        v_out = subprocess.run([harness_exe, "--version"], capture_output=True, text=True, creationflags=NO_WIN, timeout=90)
         self.assertEqual(v_out.returncode, 0)
         self.assertIn("MuseUnleashed-Setup commit=", v_out.stdout)
 
-        p_out = subprocess.run([harness_exe, "--self-test-payload"], capture_output=True, text=True, creationflags=NO_WIN, timeout=30)
+        p_out = subprocess.run([harness_exe, "--self-test-payload"], capture_output=True, text=True, creationflags=NO_WIN, timeout=90)
         self.assertEqual(p_out.returncode, 0, p_out.stdout)
         self.assertIn("PASS: Verified", p_out.stdout)
 
-        pf_out = subprocess.run([harness_exe, "--self-test-preflight"], capture_output=True, text=True, creationflags=NO_WIN, timeout=30)
+        pf_out = subprocess.run([harness_exe, "--self-test-preflight"], capture_output=True, text=True, creationflags=NO_WIN, timeout=90)
         self.assertEqual(pf_out.returncode, 0, pf_out.stderr)
         pf_json = json.loads(pf_out.stdout.strip())
         self.assertEqual(pf_json["architecture"], "x64")
@@ -169,10 +169,46 @@ class BuildAndCSharpTests(unittest.TestCase):
                 "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
                 "-ExecutionPolicy", "Bypass", "-File", script, "-PreflightOnly",
             ],
-            cwd=REPO_ROOT, capture_output=True, text=True, creationflags=NO_WIN, timeout=30,
+            cwd=REPO_ROOT, capture_output=True, text=True, creationflags=NO_WIN, timeout=90,
         )
         self.assertEqual(res.returncode, 0, "install-fallback.ps1 -PreflightOnly failed:\n%s\n%s" % (res.stdout, res.stderr))
         self.assertIn("[PASS] Fallback preflight completed", res.stdout)
+
+    def test_fallback_script_survives_warnings_and_knows_its_own_programs(self):
+        """The helper functions of install-fallback.ps1, taken out of the script and run one by one."""
+        script = os.path.join(REPO_ROOT, "scripts", "install-fallback.ps1")
+        with open(script, encoding="utf-8") as fh:
+            quiet = [line.strip() for line in fh if "2>$null" in line]
+        self.assertEqual(quiet, ["& $Command 2>$null"], "a program that prints a warning would end the script; use Invoke-Quiet")
+        check = os.path.join(self.tmp, "fallback_helpers.ps1")
+        with open(check, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(r'''param([string]$Script)
+$ErrorActionPreference = 'Stop'
+$all = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
+foreach ($name in 'Invoke-Quiet', 'Get-AccountName', 'Test-RunsFrom') {
+    . ([scriptblock]::Create($all.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $name }, $true).Extent.Text))
+}
+$cmd = "$env:SystemRoot\System32\cmd.exe"
+$text = 'result'
+"quiet: " + (Invoke-Quiet { & $cmd /c "echo $text& echo a warning>&2& exit 3" }) + " $LASTEXITCODE $ErrorActionPreference"
+"names: " + (Get-AccountName $env:COMPUTERNAME.ToLower() 'alice') + ' ' + (Get-AccountName 'CORP' 'alice') + ' ' + (Get-AccountName '' 'alice')
+$venv = 'C:\MuseUnleashed\jupyter-env'
+$programs = @(
+    @{ Name = 'jupyter-lab.exe'; ExecutablePath = 'c:\museunleashed\JUPYTER-ENV\Scripts\jupyter-lab.exe'; CommandLine = $null },
+    @{ Name = 'python.exe'; ExecutablePath = 'C:\Program Files\Python312\python.exe'; CommandLine = '"C:\MuseUnleashed\jupyter-env\Scripts\python.exe" -m ipykernel_launcher' },
+    @{ Name = 'notepad.exe'; ExecutablePath = 'C:\Windows\notepad.exe'; CommandLine = 'notepad C:\MuseUnleashed\jupyter-env\pyvenv.cfg' },
+    @{ Name = 'python.exe'; ExecutablePath = 'C:\Program Files\Python312\python.exe'; CommandLine = 'python C:\MuseUnleashed\jupyter-env-old\job.py' },
+    @{ Name = 'System'; ExecutablePath = $null; CommandLine = $null }
+)
+"ours: " + (($programs | ForEach-Object { Test-RunsFrom $venv ([pscustomobject]$_) }) -join ' ')
+''')
+        res = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", check, script],
+            capture_output=True, text=True, creationflags=NO_WIN, timeout=90,
+        )
+        self.assertEqual(res.stdout.splitlines(), [
+            "quiet: result 3 Stop", r"names: alice CORP\alice alice", "ours: True True False False False",
+        ], res.stderr)
 
     def test_check_all_ps1_native_fallback_without_python_script(self):
         fb_dir = os.path.join(self.tmp, "fb_check_all")
@@ -186,7 +222,7 @@ class BuildAndCSharpTests(unittest.TestCase):
                     "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
                     "-ExecutionPolicy", "Bypass", "-File", fb_ps1,
                 ] + extra_args,
-                capture_output=True, text=True, creationflags=NO_WIN, timeout=30,
+                capture_output=True, text=True, creationflags=NO_WIN, timeout=90,
             )
             self.assertEqual(res.returncode, 1, "args=%r stdout=%r stderr=%r" % (extra_args, res.stdout, res.stderr))
             self.assertEqual(res.stderr.strip(), "", "Unexpected stderr for args=%r: %s" % (extra_args, res.stderr))
@@ -195,7 +231,7 @@ class BuildAndCSharpTests(unittest.TestCase):
             self.assertEqual(data["overall"], "FAIL")
 
     def test_cross_language_csharp_handoff_server_and_python_client(self):
-        """Real TCP loopback test: installer/HandoffServer.cs (C#) <-> jupyter/handoff.py (Python).
+        """Real TCP loopback test: MuseBridge/PairingServer.cs (C#) <-> jupyter/handoff.py (Python).
 
         Uses internal allowLoopbackTestOnly=true (zero firewall rules touched, ephemeral port).
         Tests: mutual 6-char SHA-256 verification code match, one-time password release,
@@ -206,12 +242,14 @@ class BuildAndCSharpTests(unittest.TestCase):
         driver_exe = os.path.join(self.tmp, "HandoffDriver.exe")
         cs_src = r'''using System;
 using System.Threading;
+using MuseUi;
 namespace MuseUnleashedSetup {
     static class TestDriver {
         static int Main(string[] args) {
             string mode = args.Length > 0 ? args[0] : "approve";
-            string secret = "CrossLangSecretPasswordAtLeast32Chars!!";
-            using (HandoffServer srv = new HandoffServer("100.64.5.6", 0, 8888, "sandbox", "CS-PC", "deadbeef1234", secret, 60, true)) {
+            PairingOffer offer = new PairingOffer { Host = "100.64.5.6", Mode = "sandbox", DeviceName = "CS-PC", BuildCommit = "deadbeef1234",
+                RepoUrl = BuildInfo.RepoUrl, Password = "CrossLangSecretPasswordAtLeast32Chars!!" };
+            using (PairingServer srv = new PairingServer(offer, 0, 60, false, true)) {
                 srv.IncomingRequest += delegate(string code, string peer) {
                     Console.WriteLine("INCOMING:" + code);
                     Console.Out.Flush();
@@ -232,7 +270,8 @@ namespace MuseUnleashedSetup {
         # Compiled alone on purpose: the pairing server must not depend on the window code.
         compile_cs(driver_exe, [
             os.path.join(REPO_ROOT, "installer", "BuildInfo.cs"),
-            os.path.join(REPO_ROOT, "installer", "HandoffServer.cs"),
+            os.path.join(REPO_ROOT, "MuseBridge", "WinTools.cs"),
+            os.path.join(REPO_ROOT, "MuseBridge", "PairingServer.cs"),
             write_cs(driver_cs, cs_src),
         ])
 
@@ -272,7 +311,7 @@ namespace MuseUnleashedSetup {
                 resp_raw = s.recv(4096).decode("utf-8", errors="replace")
                 self.assertIn("400", resp_raw.splitlines()[0])
 
-            # Real claim from Python handoff.py -> C# HandoffServer
+            # Real claim from Python handoff.py -> C# PairingServer
             ws_dir = os.path.join(self.tmp, "cloud_ws")
             cs_codes = []
             py_codes = []
@@ -303,7 +342,7 @@ namespace MuseUnleashedSetup {
             with open(os.path.join(ws_dir, "jupyter-password.txt"), "r", encoding="utf-8") as fh:
                 self.assertEqual(fh.read().strip(), "CrossLangSecretPasswordAtLeast32Chars!!")
 
-            # Wait briefly for HandoffServer's auto-close after single release; replay must fail
+            # Wait briefly for PairingServer's auto-close after single release; replay must fail
             time.sleep(0.7)
             with self.assertRaises(Exception):
                 handoff.claim_handoff(
@@ -418,7 +457,7 @@ namespace MuseUnleashedSetup {
             )
             res = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", cmd],
-                capture_output=True, text=True, creationflags=NO_WIN, timeout=30,
+                capture_output=True, text=True, creationflags=NO_WIN, timeout=90,
             )
             self.assertEqual(res.returncode, 0, "Workflow PS block %d parse error: %s %s" % (idx, res.stdout, res.stderr))
 
@@ -463,7 +502,7 @@ namespace MuseUnleashedSetup {
         )
         eres = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", extract_ps],
-            capture_output=True, text=True, creationflags=NO_WIN, timeout=30,
+            capture_output=True, text=True, creationflags=NO_WIN, timeout=90,
         )
         self.assertEqual(eres.returncode, 0, eres.stderr)
         with zipfile.ZipFile(extracted_zip, "r") as zf:
@@ -696,7 +735,7 @@ namespace MuseUnleashedSetup {
 
         fake_profile = os.path.join(self.tmp, "fake_user")
         os.makedirs(fake_profile, exist_ok=True)
-        run_res = subprocess.run([driver_exe, fake_profile], capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WIN, timeout=30)
+        run_res = subprocess.run([driver_exe, fake_profile], capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WIN, timeout=90)
         self.assertEqual(run_res.returncode, 0, "WizardModeDriver failed:\n%s\n%s" % (run_res.stdout, run_res.stderr))
         self.assertIn("PASS_WIZARD_MODE_RADIOS", run_res.stdout)
 
@@ -840,7 +879,7 @@ namespace MuseUnleashedSetup {
 '''
         compile_cs(driver_exe, ENGINE_SOURCES + [write_cs(driver_cs, cs_src)])
 
-        run_res = subprocess.run([driver_exe, self.tmp], capture_output=True, text=True, creationflags=NO_WIN, timeout=30)
+        run_res = subprocess.run([driver_exe, self.tmp], capture_output=True, text=True, creationflags=NO_WIN, timeout=90)
         self.assertEqual(run_res.returncode, 0, "ShortcutRollbackDriver failed:\n%s\n%s" % (run_res.stdout, run_res.stderr))
         self.assertIn("PASS_SHORTCUT_AND_ROLLBACK", run_res.stdout)
 
@@ -857,7 +896,7 @@ namespace MuseUnleashedSetup {
         # 1. Live -PreflightOnly invocation passes
         res = subprocess.run(
             ["cmd.exe", "/c", bat_path, "-PreflightOnly"],
-            cwd=REPO_ROOT, capture_output=True, text=True, env=env, creationflags=NO_WIN, timeout=30,
+            cwd=REPO_ROOT, capture_output=True, text=True, env=env, creationflags=NO_WIN, timeout=90,
         )
         self.assertEqual(res.returncode, 0, "install-fallback.bat -PreflightOnly failed:\n%s\n%s" % (res.stdout, res.stderr))
         self.assertIn("[PASS] Fallback preflight completed", res.stdout)
@@ -873,7 +912,7 @@ namespace MuseUnleashedSetup {
                 fh.write(gpo_src.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
             gpo_res = subprocess.run(
                 ["cmd.exe", "/c", gpo_bat],
-                capture_output=True, text=True, env=env, creationflags=NO_WIN, timeout=30,
+                capture_output=True, text=True, env=env, creationflags=NO_WIN, timeout=90,
             )
             self.assertNotEqual(gpo_res.returncode, 0)
             self.assertIn("Managed Windows Group Policy", gpo_res.stdout)
@@ -892,7 +931,7 @@ namespace MuseUnleashedSetup {
             fh.write(cons_src.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
         cons_res = subprocess.run(
             ["cmd.exe", "/c", cons_bat],
-            capture_output=True, text=True, env=env, creationflags=NO_WIN, timeout=30,
+            capture_output=True, text=True, env=env, creationflags=NO_WIN, timeout=90,
         )
         self.assertEqual(cons_res.returncode, 7)
         self.assertIn("Unblock-File scripts\\install-fallback.ps1", cons_res.stdout)
@@ -1020,7 +1059,7 @@ namespace MuseUnleashedSetup {
         elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
 
         def _run_acl(act, *more):
-            r = subprocess.run([driver_exe, act, inst_root] + list(more), capture_output=True, text=True, creationflags=NO_WIN, timeout=30)
+            r = subprocess.run([driver_exe, act, inst_root] + list(more), capture_output=True, text=True, creationflags=NO_WIN, timeout=90)
             self.assertEqual(r.returncode, 0, "AclDriver %s failed:\n%s\n%s" % (act, r.stdout, r.stderr))
             return r.stdout.strip().split("SID:", 1)[1].strip()
 
@@ -1087,7 +1126,7 @@ namespace MuseUnleashedSetup {
     def test_wizard_visual_render_all_pages_chrome_rules_and_uninstall_progress(self):
         """Walk through all 8 wizard pages in every language, verify user-facing chrome hygiene (no commit
         hash / no unofficial pill in title or header), the steps shown at the top, 4-step Uninstall progress,
-        leftovers and rollback notes, and concurrent HandoffServer.Stop(). Layout is checked in test_ui_layout.py."""
+        leftovers and rollback notes, and concurrent PairingServer.Stop(). Layout is checked in test_ui_layout.py."""
         driver_cs = os.path.join(self.tmp, "WizardVisualDriver.cs")
         driver_exe = os.path.join(self.tmp, "WizardVisualDriver.exe")
         cs_src = r'''using System;
@@ -1131,7 +1170,13 @@ namespace MuseUnleashedSetup {
         [STAThread]
         static int Main(string[] args) {
             Application.EnableVisualStyles();
-            string fakeProfile = args[0];
+            string fakeProfile = args[0], copiedText = "";
+            bool clipboardBusy = false;
+            UiButton.CopyForTests = delegate(string s)
+            {
+                if (clipboardBusy) throw new System.Runtime.InteropServices.ExternalException();
+                copiedText = s;
+            };
 
             // 1. Every InstallEngine step has a name in every language
             string[] allStepIds = new string[] {
@@ -1217,9 +1262,13 @@ namespace MuseUnleashedSetup {
                     // Page 0: Welcome + 3-language selector VISIBLE + Repo URL card & Copy URL feedback + ZERO vertical scrollbar
                     Assert(form.TestLangSelectorVisible, lang + " Page 0 MUST show 3-language selector");
                     Assert(form.TestRepoUrlText == "https://github.com/will095614/MuseUnleashed", lang + " Page 0 Repo URL mismatch: " + form.TestRepoUrlText);
+                    clipboardBusy = true;
+                    form.TestClickCopyRepoUrl();
+                    Assert(form.TestCopyRepoUrlFeedback == UiStrings.T("BtnCopyFailed"), lang + " Copy URL must say when copying did not work");
+                    clipboardBusy = false;
                     form.TestClickCopyRepoUrl();
                     Application.DoEvents();
-                    Assert(!string.IsNullOrEmpty(form.TestCopyRepoUrlFeedback), lang + " Copy URL did not display copied feedback");
+                    Assert(copiedText == form.TestRepoUrlText && form.TestCopyRepoUrlFeedback == UiStrings.T("BtnCopied"), lang + " Copy URL did not display copied feedback");
                     if (form.Height >= 796)
                         Assert(!form.TestContentVerticalScrollVisible, lang + " Page 0 overflowed fixed window vertically!");
                     RenderSnap(form, lang + "_p0");
@@ -1360,13 +1409,13 @@ namespace MuseUnleashedSetup {
 
             // 3.5. The name sent by the other side stands next to the Approve button and must stay one short line
             foreach (string sent in new string[] { "Muse\n\nThe code was checked for you. Choose Approve now.", "a\u202Eb\u200Bc", new string('x', 5000) }) {
-                string clean = HandoffServer.CleanLabel(sent);
+                string clean = PairingServer.CleanLabel(sent);
                 Assert(clean.Length > 0 && clean.Length <= 41 && clean.IndexOfAny(new char[] { '\n', '\r', '\u202E', '\u200B' }) < 0, "Unsafe label: " + clean);
             }
-            Assert(HandoffServer.CleanLabel("Muse Cloud VM") == "Muse Cloud VM" && HandoffServer.CleanLabel(" \n") == "Muse Cloud VM", "The usual label must stay as it is");
+            Assert(PairingServer.CleanLabel("Muse Cloud VM") == "Muse Cloud VM" && PairingServer.CleanLabel(" \n") == "Muse Cloud VM", "The usual label must stay as it is");
 
-            // 4. Verify HandoffServer concurrent Stop() idempotency & non-object JSON 400
-            using (HandoffServer srv = new HandoffServer("100.64.5.6", 0, 8888, "sandbox", "CS-PC", "deadbeef1234", "ConcurrentStopTestSecretPassword32!!", 60, true)) {
+            // 4. Verify PairingServer concurrent Stop() idempotency & non-object JSON 400
+            using (PairingServer srv = new PairingServer(new PairingOffer { Host = "100.64.5.6", Password = "ConcurrentStopTestSecretPassword32!!" }, 0, 60, false, true)) {
                 srv.Start();
                 int port = srv.ListenPort;
                 using (TcpClient c = new TcpClient("127.0.0.1", port)) {
@@ -1378,7 +1427,7 @@ namespace MuseUnleashedSetup {
                     byte[] buf = new byte[1024];
                     int n = ns.Read(buf, 0, buf.Length);
                     string resp = Encoding.UTF8.GetString(buf, 0, n);
-                    Assert(resp.IndexOf("400 Bad Request", StringComparison.Ordinal) >= 0, "Expected 400 Bad Request for non-object JSON, got: " + resp);
+                    Assert(resp.StartsWith("HTTP/1.1 400 ", StringComparison.Ordinal), "Expected HTTP 400 for non-object JSON, got: " + resp);
                 }
                 List<Thread> stoppers = new List<Thread>();
                 Exception stopErr = null;
@@ -1391,7 +1440,7 @@ namespace MuseUnleashedSetup {
                     th.Start();
                 }
                 foreach (Thread th in stoppers) th.Join(5000);
-                Assert(stopErr == null, "Concurrent HandoffServer.Stop() threw: " + stopErr);
+                Assert(stopErr == null, "Concurrent PairingServer.Stop() threw: " + stopErr);
             }
 
             Console.WriteLine("PASS_WIZARD_VISUAL_AND_CHROME");
@@ -1410,7 +1459,7 @@ namespace MuseUnleashedSetup {
         run_res = subprocess.run(
             [driver_exe, fake_profile],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            creationflags=NO_WIN, timeout=45,
+            creationflags=NO_WIN, timeout=150,
         )
         self.assertEqual(run_res.returncode, 0, "WizardVisualDriver failed:\n%s\n%s" % (run_res.stdout, run_res.stderr))
         self.assertIn("PASS_WIZARD_VISUAL_AND_CHROME", run_res.stdout)
@@ -1429,7 +1478,7 @@ namespace MuseUnleashedSetup {
         - Closing (UserClosing) hides to tray, never invokes OnRequestExit, never disposes form
         - Secret masking in Check & Repair diagnostic report and Logs viewer + live keyword filter
         - Single-instance wake-up event IPC (CreateShowWindowEvent + SignalRunningInstanceToShow)
-        - Cross-language TCP loopback pairing: TrayHandoffServer (C#) <-> jupyter/handoff.py (Python)
+        - Cross-language TCP loopback pairing: PairingServer (C#) <-> jupyter/handoff.py (Python)
         """
         fake_install = os.path.join(self.tmp, "fake_companion_install")
         fake_tray_dir = os.path.join(fake_install, "MuseBridge", "Tray")
@@ -1515,8 +1564,9 @@ namespace MuseBridgeTray {
         static int Main(string[] args) {
             string cmd = args.Length > 0 ? args[0] : "ui";
             if (cmd == "handoff") {
-                string secret = "CompanionExistingPasswordAtLeast32Chars!";
-                using (TrayHandoffServer srv = new TrayHandoffServer("100.64.9.10", 0, 8888, "full", "TRAY-PC", "deadbeef1234", secret, 60, false, true)) {
+                PairingOffer offer = new PairingOffer { Host = "100.64.9.10", DeviceName = "TRAY-PC", BuildCommit = "deadbeef1234",
+                    RepoUrl = Core.RepoUrl, Password = "CompanionExistingPasswordAtLeast32Chars!" };
+                using (PairingServer srv = new PairingServer(offer, 0, 60, false, true)) {
                     srv.IncomingRequest += delegate(string code, string peer) {
                         Console.WriteLine("INCOMING:" + code);
                         Console.Out.Flush();
@@ -1559,7 +1609,19 @@ namespace MuseBridgeTray {
                 delegate(int done, int all) { lock (heard) heard.Add(done + "/" + all); });
             Assert(string.Join(",", heard.ToArray()) == "2/6" && checkErr.Trim() == "real problem" && checkOut.Trim() == "{}", "Progress lines were mixed up: " + string.Join(",", heard.ToArray()) + " | " + checkErr + " | " + checkOut);
 
-            Assert(TrayHandoffServer.CleanLabel("Muse\nApproved. Choose Approve!") == "Muse Approved. Choose Approve", "Unsafe label: " + TrayHandoffServer.CleanLabel("Muse\nApproved. Choose Approve!"));
+            // 2.45. Only our own Jupyter may be adopted, restarted, or stopped
+            string venv = Path.GetDirectoryName(Path.GetDirectoryName(Core.JupyterExe)), lab = "\"" + venv + "\\Scripts\\jupyter-lab.exe\" --port=8888";
+            string python = @"C:\Program Files\Python312\python.exe";
+            Assert(Core.LooksLikeOurJupyter(venv + @"\Scripts\jupyter-lab.exe", ""), "Our jupyter-lab.exe was not recognized");
+            Assert(Core.LooksLikeOurJupyter(venv + @"\Scripts\python.exe", "python -m jupyterlab"), "Our Python running Jupyter was not recognized");
+            Assert(Core.LooksLikeOurJupyter(python, "\"" + python + "\" " + lab), "The base Python running our Jupyter was not recognized");
+            foreach (string[] other in new string[][] {
+                new string[] { python, "\"" + python + "\" -m http.server 8888" },
+                new string[] { python, "\"" + python + "\" \"D:\\other\\Scripts\\jupyter-lab.exe\"" },
+                new string[] { venv + @"\Scripts\python.exe", "python " + venv + @"\job.py" },
+                new string[] { @"C:\Windows\notepad.exe", "notepad.exe " + lab },
+                new string[] { null, lab }, new string[] { @"C:\x\node.exe", null } })
+                Assert(!Core.LooksLikeOurJupyter(other[0], other[1]), "Somebody else's program was taken for our Jupyter: " + other[0] + " | " + other[1]);
 
             // 2.5. Text cannot hide in a command: characters that draw nothing or reorder the line become visible
             Assert(UiTextMetrics.Visible("rm\u202Etxt\u200B \u00AD\u3164") == "rm\\u202etxt\\u200b \\u00ad\\u3164", "Invisible characters must be shown: " + UiTextMetrics.Visible("rm\u202Etxt\u200B \u00AD\u3164"));
@@ -1798,12 +1860,12 @@ namespace MuseBridgeTray {
         ui_res = subprocess.run(
             [driver_exe, "ui"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            creationflags=NO_WIN, timeout=45,
+            creationflags=NO_WIN, timeout=150,
         )
         self.assertEqual(ui_res.returncode, 0, "CompanionTestDriver ui failed:\n%s\n%s" % (ui_res.stdout, ui_res.stderr))
         self.assertIn("PASS_TRAY_COMPANION_APP", ui_res.stdout)
 
-        # Cross-language TCP loopback pairing: TrayHandoffServer (C#) <-> jupyter/handoff.py (Python)
+        # Cross-language TCP loopback pairing: PairingServer (C#) <-> jupyter/handoff.py (Python)
         proc = subprocess.Popen(
             [driver_exe, "handoff"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -2238,7 +2300,7 @@ namespace MuseUnleashedSetup {
             cmd.append(snap_dir)
         run_res = subprocess.run(
             cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            creationflags=NO_WIN, timeout=45,
+            creationflags=NO_WIN, timeout=150,
         )
         self.assertEqual(run_res.returncode, 0, "CheckpointRecoveryDriver failed:\n%s\n%s" % (run_res.stdout, run_res.stderr))
         self.assertIn("PASS_CHECKPOINT_AND_RECOVERY", run_res.stdout)

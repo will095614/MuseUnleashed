@@ -14,7 +14,9 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Web.Script.Serialization;
+using System.Xml;
 using Microsoft.Win32;
+using MuseUi;
 
 namespace MuseUnleashedSetup
 {
@@ -540,79 +542,60 @@ namespace MuseUnleashedSetup
             catch { return false; }
         }
 
-        static string RunHidden(string exe, string args, int timeoutMs)
+        // Local and domain accounts, and accounts of Microsoft Entra ID (work or school).
+        static bool IsUserSid(string sid)
         {
-            try
-            {
-                ProcessStartInfo psi = new ProcessStartInfo(exe, args);
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-                psi.StandardOutputEncoding = Encoding.UTF8;
-                psi.StandardErrorEncoding = Encoding.UTF8;
-                using (Process p = Process.Start(psi))
-                {
-                    // Drain stderr asynchronously to prevent pipe deadlocks while returning stdout only.
-                    p.ErrorDataReceived += delegate { };
-                    p.BeginErrorReadLine();
-                    string outText = p.StandardOutput.ReadToEnd();
-                    if (!p.WaitForExit(timeoutMs)) { try { p.Kill(); } catch { } }
-                    else { p.WaitForExit(); }
-                    return outText ?? "";
-                }
-            }
-            catch { return ""; }
+            return sid.StartsWith("S-1-5-21-", StringComparison.Ordinal) || sid.StartsWith("S-1-12-1-", StringComparison.Ordinal);
+        }
+
+        // The name as Windows needs it for scheduled tasks. Accounts of this PC go by their plain name.
+        internal static string AccountName(string domain, string user)
+        {
+            bool local = string.IsNullOrEmpty(domain) || string.Equals(domain, Environment.MachineName, StringComparison.OrdinalIgnoreCase);
+            return local ? user : domain + "\\" + user;
         }
 
         public static void ResolveInteractiveUser(PreflightReport r)
         {
-            // When elevated via UAC under a separate administrator account,
-            // Environment.UserName points to the admin account rather than the
-            // interactive desktop user. Inspect explorer.exe's owner SID first
-            // and map it via ProfileList so paths and tasks belong to the actual user.
-            string curUser = Environment.UserName ?? "";
-            string curProfile = Environment.GetEnvironmentVariable("USERPROFILE") ?? "";
-            string curSid = "";
-            try { curSid = WindowsIdentity.GetCurrent().User.Value; } catch { }
+            // When elevated via UAC under a separate administrator account, Environment.UserName is that
+            // administrator and not the person at the desktop. The desktop (explorer.exe) of this session
+            // tells who that is. Other sessions belong to other people who are signed in at the same time.
+            r.InteractiveUser = AccountName(Environment.UserDomainName, Environment.UserName ?? "");
+            r.InteractiveUserProfile = Environment.GetEnvironmentVariable("USERPROFILE") ?? "";
+            string ownSid = "";
+            using (WindowsIdentity me = WindowsIdentity.GetCurrent()) ownSid = me.User.Value;
+            r.InteractiveUserSid = ownSid;
 
-            r.InteractiveUser = curUser;
-            r.InteractiveUserSid = curSid;
-            r.InteractiveUserProfile = curProfile;
-
+            int session;
+            using (Process me = Process.GetCurrentProcess()) session = me.SessionId;
             try
             {
-                using (ManagementObjectSearcher s = new ManagementObjectSearcher(
-                    "SELECT ProcessId, SessionId FROM Win32_Process WHERE Name = 'explorer.exe'"))
+                using (ManagementObjectSearcher search = new ManagementObjectSearcher(
+                    "SELECT Handle FROM Win32_Process WHERE Name = 'explorer.exe' AND SessionId = " + session))
+                using (ManagementObjectCollection desktops = search.Get())
                 {
-                    foreach (ManagementObject mo in s.Get())
+                    foreach (ManagementObject desktop in desktops)
                     {
-                        object[] sidArgs = new object[1];
-                        mo.InvokeMethod("GetOwnerSid", sidArgs);
-                        string sid = sidArgs[0] != null ? sidArgs[0].ToString() : "";
-                        object[] ownerArgs = new object[2];
-                        mo.InvokeMethod("GetOwner", ownerArgs);
-                        string user = ownerArgs[0] != null ? ownerArgs[0].ToString() : "";
-                        if (!string.IsNullOrEmpty(sid) && sid.StartsWith("S-1-5-21-"))
+                        using (desktop)
                         {
-                            string prof = ReadProfilePathForSid(sid);
-                            if (!string.IsNullOrEmpty(prof) && Directory.Exists(prof))
-                            {
-                                r.InteractiveUserSid = sid;
-                                if (!string.IsNullOrEmpty(user)) r.InteractiveUser = user;
-                                r.InteractiveUserProfile = prof;
-                                if (!string.IsNullOrEmpty(curSid) &&
-                                    !string.Equals(curSid, sid, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    r.ElevatedAccountMismatch = true;
-                                }
-                                break;
-                            }
+                            object[] sidOut = new object[1], ownerOut = new object[2];
+                            desktop.InvokeMethod("GetOwnerSid", sidOut);
+                            string sid = sidOut[0] as string ?? "";
+                            string profile = IsUserSid(sid) ? ReadProfilePathForSid(sid) : null;
+                            if (string.IsNullOrEmpty(profile) || !Directory.Exists(profile)) continue;
+                            desktop.InvokeMethod("GetOwner", ownerOut);
+                            string user = ownerOut[0] as string;
+                            if (!string.IsNullOrEmpty(user)) r.InteractiveUser = AccountName(ownerOut[1] as string, user);
+                            r.InteractiveUserSid = sid;
+                            r.InteractiveUserProfile = profile;
+                            r.ElevatedAccountMismatch = !string.Equals(ownSid, sid, StringComparison.OrdinalIgnoreCase);
+                            return;
                         }
                     }
                 }
             }
-            catch { }
+            catch (ManagementException) { }
+            catch (COMException) { }
         }
 
         static string ReadProfilePathForSid(string sid)
@@ -684,24 +667,11 @@ namespace MuseUnleashedSetup
             onStep(1);
 
             // Official Meta Muse Windows app detection (INFORMATIONAL ONLY — never blocks!)
-            try
-            {
-                string museOut = RunHidden("powershell.exe",
-                    "-NoProfile -NonInteractive -WindowStyle Hidden -Command " +
-                    "\"$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $p = Get-AppxPackage -Name 'Facebook.Muse' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { $p.Version }\"",
-                    10000).Trim();
-                if (!string.IsNullOrEmpty(museOut))
-                {
-                    r.OfficialMuseInstalled = true;
-                    r.OfficialMuseVersion = museOut;
-                    r.InfoLines.Add("[INFO] Official Meta Muse Windows app detected (version " + museOut + ") — MuseUnleashed will coexist cleanly.");
-                }
-                else
-                {
-                    r.InfoLines.Add("[INFO] Official Meta Muse Windows app (Facebook.Muse) not detected. This is optional — you can still complete Core Cloud Handoff using Muse on web or mobile.");
-                }
-            }
-            catch { }
+            r.OfficialMuseVersion = FindStoreApp("Facebook.Muse", r.InteractiveUserSid);
+            r.OfficialMuseInstalled = r.OfficialMuseVersion.Length > 0;
+            r.InfoLines.Add(r.OfficialMuseInstalled
+                ? "[INFO] Official Meta Muse Windows app detected (version " + r.OfficialMuseVersion + ") — MuseUnleashed will coexist cleanly."
+                : "[INFO] Official Meta Muse Windows app (Facebook.Muse) not detected. This is optional — you can still complete Core Cloud Handoff using Muse on web or mobile.");
 
             onStep(2);
 
@@ -716,30 +686,89 @@ namespace MuseUnleashedSetup
             onStep(3);
 
             // PowerShell Group Policy ExecutionPolicy check
-            try
-            {
-                string pol = RunHidden("powershell.exe",
-                    "-NoProfile -NonInteractive -WindowStyle Hidden -Command " +
-                    "\"$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-ExecutionPolicy -List | ForEach-Object { $_.Scope.ToString() + '=' + $_.ExecutionPolicy.ToString() }\"",
-                    10000).Trim();
-                r.ExecutionPolicySummary = pol.Replace("\r\n", ", ").Replace("\n", ", ");
-                if (pol.IndexOf("MachinePolicy=Restricted", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    pol.IndexOf("UserPolicy=Restricted", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    pol.IndexOf("MachinePolicy=AllSigned", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    pol.IndexOf("UserPolicy=AllSigned", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    r.PolicyBlocksScripts = true;
-                    r.Warnings.Add(
-                        "Windows Group Policy restricts PowerShell scripts (" + r.ExecutionPolicySummary +
-                        "). Managed/corporate policies are never overridden.");
-                }
-            }
-            catch { }
+            string machinePolicy = ReadScriptPolicy(Registry.LocalMachine, "");
+            string userPolicy = ReadScriptPolicy(Registry.Users, r.InteractiveUserSid + "\\");
+            r.ExecutionPolicySummary = "MachinePolicy=" + machinePolicy + ", UserPolicy=" + userPolicy;
+            foreach (string policy in new string[] { machinePolicy, userPolicy })
+                if (policy == "Restricted" || policy == "AllSigned") r.PolicyBlocksScripts = true;
+            if (r.PolicyBlocksScripts)
+                r.Warnings.Add("Windows Group Policy restricts PowerShell scripts (" + r.ExecutionPolicySummary +
+                    "). Managed/corporate policies are never overridden.");
 
             r.InfoLines.Add("[INFO] Target user: " + r.InteractiveUser + " (" + r.InteractiveUserProfile + ")");
             r.InfoLines.Add("[INFO] Architecture: " + r.Architecture + " | Local csc.exe: " + (r.HasCscCompiler ? "Available" : "Missing (will use SHA256-verified embedded Tray fallback)"));
             r.InfoLines.Add("[INFO] Free disk on system drive: " + r.FreeDiskMbSystemDrive + " MB (estimated download ~350 MB, disk ~900 MB)");
             return r;
+        }
+
+        // Version of an app from the Microsoft Store that this user has, or "". Windows lists them in the
+        // user's part of the registry; asking PowerShell takes seconds and answers for the administrator instead.
+        static string FindStoreApp(string name, string userSid)
+        {
+            try
+            {
+                using (RegistryKey apps = Registry.Users.OpenSubKey(userSid +
+                    @"_Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"))
+                {
+                    if (apps == null) return "";
+                    foreach (string app in apps.GetSubKeyNames())
+                    {
+                        // Name_Version_Architecture_Resource_Publisher
+                        string[] parts = app.Split('_');
+                        if (parts.Length > 1 && string.Equals(parts[0], name, StringComparison.OrdinalIgnoreCase)) return parts[1];
+                    }
+                }
+            }
+            catch (System.Security.SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (IOException) { }
+            return "";
+        }
+
+        // The script policy that an organization has set, in the words of Get-ExecutionPolicy.
+        static string ReadScriptPolicy(RegistryKey hive, string prefix)
+        {
+            try
+            {
+                using (RegistryKey key = hive.OpenSubKey(prefix + @"SOFTWARE\Policies\Microsoft\Windows\PowerShell"))
+                {
+                    if (key == null) return "Undefined";
+                    string enabled = Convert.ToString(key.GetValue("EnableScripts"), CultureInfo.InvariantCulture);
+                    if (enabled == "0") return "Restricted";
+                    return enabled == "1" ? Convert.ToString(key.GetValue("ExecutionPolicy"), CultureInfo.InvariantCulture) : "Undefined";
+                }
+            }
+            catch (System.Security.SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+            return "Undefined";
+        }
+
+        // Windows keeps every scheduled task as one XML file, and Setup has the rights to read them.
+        static readonly string TaskFolder = WinTools.InSystem("Tasks");
+
+        // Text of one element in the file of a task, or "" when the task or the element does not exist.
+        static string TaskText(string name, params string[] path)
+        {
+            try
+            {
+                XmlDocument task = new XmlDocument();
+                task.XmlResolver = null;
+                task.Load(Path.Combine(TaskFolder, name));
+                XmlNode at = task.DocumentElement;
+                foreach (string step in path)
+                {
+                    XmlNode next = null;
+                    foreach (XmlNode child in at.ChildNodes)
+                        if (next == null && child.LocalName == step) next = child;
+                    if (next == null) return "";
+                    at = next;
+                }
+                return at.InnerText.Trim();
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (XmlException) { }
+            return "";
         }
 
         internal static bool HasInstalledRuntime(string dir)
@@ -879,19 +908,9 @@ namespace MuseUnleashedSetup
                 candidates.Add(earlyCp.InstallRoot);
 
             // 1. Check MuseBridge-Login scheduled task action path next
-            try
-            {
-                string taskExe = RunHidden("powershell.exe",
-                    "-NoProfile -NonInteractive -WindowStyle Hidden -Command " +
-                    "\"$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; try { (Get-ScheduledTask -TaskName 'MuseBridge-Login' -ErrorAction Stop).Actions[0].Execute } catch { '' }\"",
-                    8000).Trim().Trim('"');
-                if (!string.IsNullOrEmpty(taskExe) && taskExe.IndexOf(@"\MuseBridge\Tray\", StringComparison.OrdinalIgnoreCase) > 0)
-                {
-                    string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(taskExe), @"..\.."));
-                    candidates.Add(root);
-                }
-            }
-            catch { }
+            string taskExe = TaskText("MuseBridge-Login", "Actions", "Exec", "Command").Trim('"');
+            int trayAt = taskExe.IndexOf(@"\MuseBridge\Tray\", StringComparison.OrdinalIgnoreCase);
+            if (trayAt > 0) candidates.Add(taskExe.Substring(0, trayAt));
 
             candidates.Add(@"C:\MuseUnleashed");
             if (!string.IsNullOrEmpty(r.InteractiveUserProfile))
@@ -983,62 +1002,41 @@ namespace MuseUnleashedSetup
 
         static void DetectLegacySeed(PreflightReport r)
         {
+            List<string> found = new List<string>();
             try
             {
-                string outText = RunHidden("powershell.exe",
-                    "-NoProfile -NonInteractive -WindowStyle Hidden -Command " +
-                    "\"$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $t = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'Seed-*' -and $_.State -ne 'Disabled' }; " +
-                    "$p = Get-Process -Name 'SeedJupyterTray' -ErrorAction SilentlyContinue; " +
-                    "@($t | ForEach-Object { 'Task:' + $_.TaskName }) + @($p | ForEach-Object { 'Proc:' + $_.ProcessName + '(' + $_.Id + ')' }) -join '; '\"",
-                    8000).Trim();
-                if (!string.IsNullOrEmpty(outText))
-                {
-                    r.LegacySeedConflict = true;
-                    r.LegacySeedDetails = outText;
-                    r.Warnings.Add("Active legacy Seed installation detected (" + outText + "). Setup will not silently kill it; disable legacy Seed tasks or stop SeedJupyterTray before starting MuseUnleashed on port 8888.");
-                }
+                foreach (string file in Directory.GetFiles(TaskFolder, "Seed-*"))
+                    if (TaskText(Path.GetFileName(file), "Settings", "Enabled") != "false") found.Add("Task:" + Path.GetFileName(file));
             }
-            catch { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            foreach (Process p in Process.GetProcessesByName("SeedJupyterTray"))
+                using (p) found.Add("Proc:" + p.ProcessName + "(" + p.Id + ")");
+            if (found.Count == 0) return;
+            r.LegacySeedConflict = true;
+            r.LegacySeedDetails = string.Join("; ", found.ToArray());
+            r.Warnings.Add("Active legacy Seed installation detected (" + r.LegacySeedDetails + "). Setup will not silently kill it; disable legacy Seed tasks or stop SeedJupyterTray before starting MuseUnleashed on port 8888.");
         }
 
         static void DetectPort8888(PreflightReport r)
         {
+            List<TcpPorts.Listener> listeners = TcpPorts.On(8888);
+            if (listeners.Count == 0) return;
+            r.Port8888InUse = true;
+            r.Port8888Pid = listeners[0].Pid;
             try
             {
-                string ns = RunHidden("netstat.exe", "-ano", 8000);
-                foreach (string line in ns.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    string[] parts = line.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                    if (parts.Length >= 5 && parts[0] == "TCP" && parts[1].EndsWith(":8888") && parts[3] == "LISTENING")
-                    {
-                        int pid;
-                        if (int.TryParse(parts[4], out pid) && pid > 0)
-                        {
-                            r.Port8888InUse = true;
-                            r.Port8888Pid = pid;
-                            try
-                            {
-                                using (Process p = Process.GetProcessById(pid))
-                                    r.Port8888Owner = p.ProcessName;
-                            }
-                            catch { r.Port8888Owner = "unknown"; }
-                            if (r.ExistingInstallFound &&
-                                (r.Port8888Owner.IndexOf("jupyter", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                 r.Port8888Owner.IndexOf("python", StringComparison.OrdinalIgnoreCase) >= 0))
-                            {
-                                r.Port8888IsOurJupyter = true;
-                                r.InfoLines.Add("[INFO] Port 8888 is currently in use by existing Jupyter (PID " + pid + ").");
-                            }
-                            else
-                            {
-                                r.Warnings.Add("Port 8888 is occupied by PID " + pid + " (" + r.Port8888Owner + "). Close that app or pick a different port before starting the bridge.");
-                            }
-                            break;
-                        }
-                    }
-                }
+                using (Process p = Process.GetProcessById(r.Port8888Pid)) r.Port8888Owner = p.ProcessName;
             }
-            catch { }
+            catch (ArgumentException) { r.Port8888Owner = "unknown"; }
+            catch (InvalidOperationException) { r.Port8888Owner = "unknown"; }
+            r.Port8888IsOurJupyter = r.ExistingInstallFound &&
+                (r.Port8888Owner.IndexOf("jupyter", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 r.Port8888Owner.IndexOf("python", StringComparison.OrdinalIgnoreCase) >= 0);
+            if (r.Port8888IsOurJupyter)
+                r.InfoLines.Add("[INFO] Port 8888 is currently in use by existing Jupyter (PID " + r.Port8888Pid + ").");
+            else
+                r.Warnings.Add("Port 8888 is occupied by PID " + r.Port8888Pid + " (" + r.Port8888Owner + "). Close that app or pick a different port before starting the bridge.");
         }
 
         // Checks the chosen folders. Returns "" when they are fine, otherwise the end of a UiStrings key
@@ -1209,6 +1207,32 @@ namespace MuseUnleashedSetup
             return hr;
         }
 
+        // The version that really runs. A failed update leaves new source files behind next to the restored
+        // app, so the app's own settings count first and build-commit.txt only when they say nothing.
+        internal static string InstalledCommit(string installRoot)
+        {
+            if (string.IsNullOrWhiteSpace(installRoot)) return "";
+            try
+            {
+                string settings = Path.Combine(installRoot.Trim(), @"MuseBridge\Tray\MuseBridgeTray.settings.json");
+                if (File.Exists(settings))
+                {
+                    Dictionary<string, object> d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+                        File.ReadAllText(settings, Encoding.UTF8).TrimStart('\uFEFF'));
+                    object commit;
+                    if (d != null && d.TryGetValue("BuildCommit", out commit) && commit != null && commit.ToString().Trim().Length > 0)
+                        return commit.ToString().Trim();
+                }
+                string file = Path.Combine(installRoot.Trim(), @"MuseBridge\build-commit.txt");
+                if (File.Exists(file)) return File.ReadAllText(file, Encoding.UTF8).TrimStart('\uFEFF').Trim();
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { } // Not JSON
+            catch (InvalidOperationException) { }
+            return "";
+        }
+
         public static ExistingHealthReport RunExistingHealthCheck(
             string installRoot,
             bool isLegacy,
@@ -1216,18 +1240,7 @@ namespace MuseUnleashedSetup
             string targetCommit,
             Action<int, int> onProgress = null)
         {
-            string installedCommit = "";
-            if (!string.IsNullOrWhiteSpace(installRoot))
-            {
-                try
-                {
-                    string commitPath = Path.Combine(installRoot.Trim(), @"MuseBridge\build-commit.txt");
-                    if (File.Exists(commitPath))
-                        installedCommit = File.ReadAllText(commitPath, Encoding.UTF8).TrimStart('\uFEFF').Trim();
-                }
-                catch { }
-            }
-
+            string installedCommit = InstalledCommit(installRoot);
             if (isLegacy || userStopped)
             {
                 return EvaluateExistingHealth(isLegacy, userStopped, installedCommit, targetCommit, false, 0, "");
@@ -1245,42 +1258,14 @@ namespace MuseUnleashedSetup
                 return EvaluateExistingHealth(isLegacy, userStopped, installedCommit, targetCommit, false, -1, "");
             }
 
-            try
-            {
-                ProcessStartInfo psi = new ProcessStartInfo(
-                    venvPy,
-                    "\"" + checkScript + "\" --install-root \"" + installRoot.Trim().TrimEnd('\\') + "\" --json");
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-                psi.StandardOutputEncoding = Encoding.UTF8;
-                psi.StandardErrorEncoding = Encoding.UTF8;
-                psi.EnvironmentVariables["MUSE_CHECK_PROGRESS"] = "1";
-                // An older installation does not report its steps, so it counts as one long step.
-                if (onProgress != null) onProgress(0, File.ReadAllText(checkScript).Contains("MUSE_CHECK_PROGRESS") ? 6 : 1);
-                using (Process p = Process.Start(psi))
-                {
-                    p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
-                    {
-                        System.Text.RegularExpressions.Match step = System.Text.RegularExpressions.Regex.Match(e.Data ?? "", @"^PROGRESS (\d{1,3})/(\d{1,3})$");
-                        if (step.Success && onProgress != null) onProgress(int.Parse(step.Groups[1].Value), int.Parse(step.Groups[2].Value));
-                    };
-                    p.BeginErrorReadLine();
-                    string outText = p.StandardOutput.ReadToEnd();
-                    if (!p.WaitForExit(25000))
-                    {
-                        try { p.Kill(); } catch { }
-                        return EvaluateExistingHealth(isLegacy, userStopped, installedCommit, targetCommit, false, -2, "");
-                    }
-                    p.WaitForExit();
-                    return EvaluateExistingHealth(isLegacy, userStopped, installedCommit, targetCommit, true, p.ExitCode, outText ?? "");
-                }
-            }
-            catch
-            {
-                return EvaluateExistingHealth(isLegacy, userStopped, installedCommit, targetCommit, false, -1, "");
-            }
+            // An older installation does not report its steps, so it counts as one long step.
+            try { if (onProgress != null) onProgress(0, File.ReadAllText(checkScript).Contains("MUSE_CHECK_PROGRESS") ? 6 : 1); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            ProgramResult check = HiddenProgram.Run(venvPy,
+                "\"" + checkScript + "\" --install-root \"" + installRoot.Trim().TrimEnd('\\') + "\" --json", 90000, null,
+                onProgress ?? delegate { });
+            return EvaluateExistingHealth(isLegacy, userStopped, installedCommit, targetCommit, check.ExitCode >= 0, check.ExitCode, check.Output);
         }
     }
 }

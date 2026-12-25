@@ -173,6 +173,7 @@ namespace MuseBridgeTray
             add("BootLoginOnly", "After you sign in", "登入 Windows 後啟動", "登录 Windows 后启动");
 
             add("BtnCopied", "Copied", "已複製", "已复制");
+            add("BtnCopyFailed", "Not copied, try again", "沒複製到，請再按一次", "没复制到，请再按一次");
             add("BtnCopy", "Copy", "複製", "复制");
             add("BtnRestartJupyter", "Restart Jupyter", "重新啟動 Jupyter", "重新启动 Jupyter");
             add("BtnRestartTailscale", "Restart Tailscale", "重新啟動 Tailscale", "重新启动 Tailscale");
@@ -193,7 +194,8 @@ namespace MuseBridgeTray
             add("CmdNoMatch", "No command matches your search.", "沒有符合搜尋條件的指令。", "没有符合搜索条件的指令。");
             add("CmdCount", "{0} commands", "{0} 筆指令", "{0} 条指令");
             add("CmdPrivacy", "Stored only on this PC. Recognizable passwords and keys are masked. Output is not recorded. Oldest entries are removed at about 30 MB.", "只存在這台電腦。認得出的密碼和金鑰會遮罩，不記錄輸出內容。超過約 30 MB 會刪掉最舊的。", "只存在这台电脑。认得出的密码和密钥会遮盖，不记录输出内容。超过约 30 MB 会删掉最旧的。");
-            add("CmdDuration", "Duration", "耗時", "耗时");
+            add("CmdTook", "Took {0}", "耗時 {0}", "耗时 {0}");
+            add("CmdTookShort", "Took less than 1 second", "耗時不到 1 秒", "耗时不到 1 秒");
             add("CmdFrom", "Sent from", "來源位址", "来源地址");
             add("CmdTruncated", "This command is very long. Only the first {0:N0} of {1:N0} characters are kept.", "這筆指令很長，只保留前 {0:N0} 個字元（原本 {1:N0} 個）。", "这条指令很长，只保留前 {0:N0} 个字符（原本 {1:N0} 个）。");
             add("CmdStatus_running", "Running", "執行中", "执行中");
@@ -205,7 +207,6 @@ namespace MuseBridgeTray
             add("CmdStatus_kernel_closed", "Did not finish: the session was closed", "沒有做完：工作階段被關閉", "没有做完：会话被关闭");
             add("CmdStatus_kernel_restarted", "Did not finish: the session restarted", "沒有做完：工作階段重新啟動", "没有做完：会话重新启动");
             add("CmdStatus_unknown", "No result was recorded", "沒有記錄到結果", "没有记录到结果");
-            add("DurationShort", "Less than 1 second", "不到 1 秒", "不到 1 秒");
             add("DurationSeconds", "{0:0.0} seconds", "{0:0.0} 秒", "{0:0.0} 秒");
             add("DurationMinutes", "{0} min {1} s", "{0} 分 {1} 秒", "{0} 分 {1} 秒");
             add("DayToday", "Today {0}", "今天 {0}", "今天 {0}");

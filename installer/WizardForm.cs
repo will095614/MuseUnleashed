@@ -31,6 +31,10 @@ namespace MuseUnleashedSetup
     // Checking the PC takes a few seconds. Without this window nothing would show that Setup has started.
     class StartupForm : UiWindow
     {
+        // Checking takes a moment on most PCs. A window that only flashes looks like a fault, so it stays
+        // until the logo has been painted once.
+        const int ShownAtLeast = 1200;
+
         PreflightReport report;
         readonly UiProgressBar bar;
 
@@ -63,9 +67,12 @@ namespace MuseUnleashedSetup
             base.OnShown(e);
             bar.Track(0, Preflight.RunSteps, 1.5);
             if (TestStayOpen) return;
+            Stopwatch shown = Stopwatch.StartNew();
             Thread t = new Thread((ThreadStart)delegate
             {
                 PreflightReport found = Preflight.Run(delegate(int done) { OnUi(delegate { bar.Track(done, Preflight.RunSteps, 1.5); }); });
+                OnUi(delegate { bar.Track(Preflight.RunSteps, Preflight.RunSteps, 1.5); });
+                Thread.Sleep((int)Math.Max(0, ShownAtLeast - shown.ElapsedMilliseconds));
                 OnUi(delegate { report = found; Close(); });
             });
             t.IsBackground = true;
@@ -170,13 +177,12 @@ namespace MuseUnleashedSetup
         // Connect Muse
         string pairState = "idle";
         UiPairing pairing;
-        HandoffServer handoffServer, closingHandoffServer;
-        volatile HandoffServer startedServer;
+        PairingServer pairingServer, closingPairing;
+        volatile PairingServer startedPairing;
         static readonly object pairGate = new object();
         int pairRun;
         string pairCode = "", pairPeer = "", pairErrorKey = "", pairErrorArg = "";
         DateTime pairExpires;
-        System.Windows.Forms.Timer pairTimer;
         bool handoffReleased, handoffFromFinish;
 
         // Finish
@@ -236,7 +242,6 @@ namespace MuseUnleashedSetup
         void StopTimers()
         {
             if (pulseTimer != null) { pulseTimer.Dispose(); pulseTimer = null; }
-            if (pairTimer != null) { pairTimer.Dispose(); pairTimer = null; }
         }
 
         void OnUi(Action action)
@@ -260,9 +265,7 @@ namespace MuseUnleashedSetup
 
         static void CopyText(string text, UiButton button)
         {
-            if (string.IsNullOrEmpty(text)) return;
-            try { Clipboard.SetText(text); } catch { return; }
-            button.Flash(UiStrings.T("BtnCopied"));
+            button.Copy(text, UiStrings.T("BtnCopied"), UiStrings.T("BtnCopyFailed"));
         }
 
         // ==================== FRAME ====================
@@ -1189,6 +1192,7 @@ namespace MuseUnleashedSetup
                     activeStep = s.Id;
                 }
                 SetFooter(true, "BtnRetry", UiButtonKind.Primary, true);
+                healthStarted = false; // What was found before no longer has to be true.
             }
             RefreshProgress();
             RefreshStepper();
@@ -1327,7 +1331,7 @@ namespace MuseUnleashedSetup
             pairing = body.Add(new UiPairing());
             pairing.StepsWhileWaiting = true;
             for (int i = 0; i < 3; i++) Say(pairing.Steps.Lines[i], "PairStep" + (i + 1));
-            Say(pairing.Approve, "PairBtnApprove").Click += delegate { if (handoffServer != null && handoffServer.Approve()) SetPairState("approved"); };
+            Say(pairing.Approve, "PairBtnApprove").Click += delegate { if (pairingServer != null && pairingServer.Approve()) SetPairState("approved"); };
             Say(pairing.Reject, "PairBtnReject").Click += delegate { RejectPairing(); };
             Say(pairing.CopyMessage, "PairBtnCopy").Click += delegate { CopyText(pairing.Message.Label.Text, pairing.CopyMessage); };
             Say(pairing.NewCode, "PairBtnRefresh").Click += delegate { StartPairing(); };
@@ -1342,15 +1346,6 @@ namespace MuseUnleashedSetup
             row.Stretch = texts;
             row.Add(NewButton("PairBtnFolder", UiButtonKind.Secondary, UiIcon.Folder, delegate { OpenPath(Path.Combine(options.InstallRoot, @"MuseBridge\Tray")); }));
 
-            pairTimer = new System.Windows.Forms.Timer();
-            pairTimer.Interval = 1000;
-            pairTimer.Tick += delegate
-            {
-                if (handoffServer == null || DateTime.Now < pairExpires) return;
-                StopPairing(false);
-                SetPairState("expired");
-            };
-            pairTimer.Start();
             pageRefresh = RefreshPairing;
             StartPairing();
         }
@@ -1391,7 +1386,7 @@ namespace MuseUnleashedSetup
         // background. The lock keeps an old session's cleanup from removing the new session's rule.
         void StartPairing()
         {
-            HandoffServer[] old = DetachServers();
+            PairingServer[] old = DetachServers();
             int run = pairRun;
             SetPairState("starting");
             InstallOutcome known = lastOutcome ?? new InstallOutcome { Success = true, LogPath = engine.PrimaryLogPath };
@@ -1400,7 +1395,7 @@ namespace MuseUnleashedSetup
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string problem = "", detail = "";
-                HandoffServer server = null;
+                PairingServer server = null;
                 lock (pairGate)
                 {
                     CloseServers(old);
@@ -1422,10 +1417,14 @@ namespace MuseUnleashedSetup
                     {
                         try
                         {
-                            server = new HandoffServer(known.TailscaleIp, 8887, port, mode, Environment.MachineName, BuildInfo.CommitSha, known.GeneratedOrCurrentPassword, 600);
+                            server = new PairingServer(new PairingOffer
+                            {
+                                Host = known.TailscaleIp, JupyterPort = port, Mode = mode, DeviceName = Environment.MachineName,
+                                BuildCommit = BuildInfo.CommitSha, RepoUrl = BuildInfo.RepoUrl, Password = known.GeneratedOrCurrentPassword
+                            }, 8887, 600, true);
                             ListenTo(server);
                             server.Start();
-                            startedServer = server;
+                            startedPairing = server;
                         }
                         catch (Exception ex)
                         {
@@ -1447,7 +1446,7 @@ namespace MuseUnleashedSetup
                         SetPairState("error");
                         return;
                     }
-                    handoffServer = server;
+                    pairingServer = server;
                     pairExpires = server.ExpiresUtc.ToLocalTime();
                     if (pairing != null) pairing.Message.Label.Text = server.TriggerSentence;
                     SetPairState("waiting");
@@ -1455,13 +1454,13 @@ namespace MuseUnleashedSetup
             });
         }
 
-        void ListenTo(HandoffServer server)
+        void ListenTo(PairingServer server)
         {
             server.IncomingRequest += delegate(string code, string peer)
             {
                 OnUi(delegate
                 {
-                    if (handoffServer != server) return;
+                    if (pairingServer != server) return;
                     pairCode = code;
                     pairPeer = peer;
                     SetPairState("incoming");
@@ -1471,11 +1470,21 @@ namespace MuseUnleashedSetup
             {
                 OnUi(delegate
                 {
-                    if (handoffServer != server) return;
-                    handoffServer = null;
+                    if (pairingServer != server) return;
+                    pairingServer = null;
                     CompletePairing();
                 });
             };
+            server.Expired += delegate
+            {
+                OnUi(delegate
+                {
+                    if (pairingServer != server) return;
+                    pairingServer = null;
+                    SetPairState("expired");
+                });
+            };
+            server.Logged += engine.Log;
         }
 
         void CompletePairing()
@@ -1494,37 +1503,37 @@ namespace MuseUnleashedSetup
         void RejectPairing()
         {
             // The server stays up a few more seconds so Muse hears the refusal, then closes itself.
-            closingHandoffServer = handoffServer;
-            handoffServer = null;
-            if (closingHandoffServer != null) closingHandoffServer.Reject();
+            closingPairing = pairingServer;
+            pairingServer = null;
+            if (closingPairing != null) closingPairing.Reject();
             SetPairState("rejected");
         }
 
-        static void CloseServers(params HandoffServer[] servers)
+        static void CloseServers(params PairingServer[] servers)
         {
             lock (pairGate)
-                foreach (HandoffServer s in servers) if (s != null) s.Dispose();
+                foreach (PairingServer s in servers) if (s != null) s.Dispose();
         }
 
-        HandoffServer[] DetachServers()
+        PairingServer[] DetachServers()
         {
             Interlocked.Increment(ref pairRun);
-            HandoffServer[] old = new HandoffServer[] { handoffServer, closingHandoffServer };
-            handoffServer = null;
-            closingHandoffServer = null;
+            PairingServer[] old = new PairingServer[] { pairingServer, closingPairing };
+            pairingServer = null;
+            closingPairing = null;
             return old;
         }
 
         // wait is for closing Setup: nothing may stay open, not even a session that was just starting.
         void StopPairing(bool wait)
         {
-            HandoffServer[] old = DetachServers();
+            PairingServer[] old = DetachServers();
             if (!wait) { ThreadPool.QueueUserWorkItem(delegate { CloseServers(old); }); return; }
             lock (pairGate)
             {
                 CloseServers(old);
-                CloseServers(startedServer);
-                startedServer = null;
+                CloseServers(startedPairing);
+                startedPairing = null;
             }
         }
 

@@ -286,6 +286,21 @@ namespace MuseUi
             Changed();
         }
 
+        internal static Action<string> CopyForTests = null; // Tests must not replace what the user of the PC has copied.
+
+        // Puts text on the clipboard and says on the button whether that worked. Another program may be using it.
+        public void Copy(string text, string done, string failed)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            try
+            {
+                if (CopyForTests != null) CopyForTests(text);
+                else Clipboard.SetText(text);
+                Flash(done);
+            }
+            catch (ExternalException) { Flash(failed); }
+        }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing && flashTimer != null) { flashTimer.Dispose(); flashTimer = null; }

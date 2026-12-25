@@ -49,18 +49,21 @@
     "MuseBridgeTray.cs",
     "TrayStrings.cs",
     "TextMask.cs",
+    "WinTools.cs",
     "UiTheme.cs",
     "UiLayout.cs",
     "UiControls.cs",
     "CommandHistory.cs",
-    "TrayHandoffServer.cs",
+    "PairingServer.cs",
     "CompanionForm.cs"
   ],
   "setup_shared_sources": [
     "TextMask.cs",
+    "WinTools.cs",
     "UiTheme.cs",
     "UiLayout.cs",
-    "UiControls.cs"
+    "UiControls.cs",
+    "PairingServer.cs"
   ],
   "downloads": {
     "python": {

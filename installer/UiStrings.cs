@@ -79,6 +79,8 @@ namespace MuseUnleashedSetup
             add("WindowTitle", "MuseUnleashed Setup", "MuseUnleashed 安裝精靈", "MuseUnleashed 安装向导");
             add("Starting", "Checking this PC...", "正在檢查你的電腦…", "正在检查你的电脑…");
             add("AlreadyRunning", "Setup or a repair is already running.", "安裝精靈或修復已經在執行中。", "安装向导或修复已经在运行中。");
+            add("UnexpectedError", "Something unexpected happened:\n{0}\n\nYou can go on. If this window looks wrong, close Setup and open it again.\n\nDetails: {1}", "發生沒有預期的問題：\n{0}\n\n可以繼續操作。如果畫面不對勁，請關閉安裝精靈再重新打開。\n\n詳細記錄：{1}", "发生没有预期的问题：\n{0}\n\n可以继续操作。如果画面不对劲，请关闭安装向导再重新打开。\n\n详细记录：{1}");
+            add("Crashed", "Setup has to close because of an unexpected problem:\n{0}\n\nOpen Setup again to continue.\n\nDetails: {1}", "安裝精靈遇到沒有預期的問題，必須關閉：\n{0}\n\n重新打開安裝精靈就能繼續。\n\n詳細記錄：{1}", "安装向导遇到没有预期的问题，必须关闭：\n{0}\n\n重新打开安装向导就能继续。\n\n详细记录：{1}");
             add("BtnBack", "Back", "上一步", "上一步");
             add("BtnNext", "Continue", "繼續", "继续");
             add("BtnInstall", "Install", "開始安裝", "开始安装");
@@ -91,6 +93,7 @@ namespace MuseUnleashedSetup
             add("BtnRetry", "Try again", "重試", "重试");
             add("BtnLater", "Pair later", "稍後再配對", "稍后再配对");
             add("BtnCopied", "Copied", "已複製", "已复制");
+            add("BtnCopyFailed", "Not copied, try again", "沒複製到，請再按一次", "没复制到，请再按一次");
             add("BtnBrowse", "Browse...", "瀏覽…", "浏览…");
 
             // Steps at the top
