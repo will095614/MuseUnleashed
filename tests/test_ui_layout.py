@@ -81,6 +81,51 @@ class LayoutTests(unittest.TestCase):
         self.look(exe, may_scroll="0c_welcome_warnings|5[cde]_progress_", needs_profile=True)
 
 
+@unittest.skipUnless(HAS_CSC, "Windows + csc.exe required")
+class ScrollPageTests(unittest.TestCase):
+    """A page has a scroll bar exactly as long as its content does not fit, also when only its surroundings change."""
+
+    def test_scroll_bar_comes_and_goes_with_the_room(self):
+        tmp = tempfile.mkdtemp(prefix="muse_scroll_test_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        driver = write_cs(os.path.join(tmp, "Room.cs"), r'''using System; using System.Drawing; using System.Windows.Forms; using MuseUi;
+static class Room {
+    static UiScrollPage page;
+    static void Tell(string when) {
+        Application.DoEvents();
+        int needed = page.Body.MeasureHeight(page.Width - page.Padding.Horizontal) + page.Padding.Vertical;
+        bool right = page.Scrolls == needed > page.Height && page.VerticalScroll.Visible == page.Scrolls;
+        Console.WriteLine(when + (page.Scrolls ? " scrolls" : " fits") + (right ? "" : " WRONG: needs " + needed + " and has " + page.Height));
+    }
+    [STAThread] static void Main() {
+        UiScale.SetForTests(1f);
+        using (Form form = new Form()) {
+            UiStack root = new UiStack(0f);
+            root.Dock = DockStyle.Fill;
+            UiLabel head = root.Add(new UiLabel("Title", UiFont.Body));
+            page = root.Add(new UiScrollPage(8f));
+            root.Fill = page;
+            for (int i = 0; i < 6; i++) page.Body.Add(new UiLabel("Line " + i, UiFont.Body));
+            form.Controls.Add(root);
+            form.StartPosition = FormStartPosition.Manual;
+            form.Location = new Point(-32000, -32000);
+            form.ShowInTaskbar = false;
+            form.ClientSize = new Size(400, 300);
+            form.Show();
+            Tell("open");
+            form.ClientSize = new Size(400, 120); Tell("smaller");
+            form.ClientSize = new Size(400, 300); Tell("larger");
+            head.Text = string.Join("\n", new string[9]) + "Title"; Tell("tall title");
+            using (UiLayout.Batch()) head.Text = "Title"; Tell("short title");
+        }
+    }
+}''')
+        exe = compile_cs(os.path.join(tmp, "room.exe"), SHARED_SOURCES + [driver])
+        res = run_exe([exe])
+        self.assertEqual(res.stdout.splitlines(), ["open fits", "smaller scrolls", "larger fits", "tall title scrolls", "short title fits"],
+                         res.stdout + res.stderr)
+
+
 class LogoRuleTests(unittest.TestCase):
     """The logo stands still and never stands for progress. Only the window shown while Setup starts paints it."""
 

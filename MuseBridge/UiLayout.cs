@@ -55,6 +55,7 @@ namespace MuseUi
             arranging++;
             try { root.Arrange(); }
             finally { arranging--; }
+            LayOutWaiting();
         }
 
         // Shows or hides a child and closes the gap it leaves. Use this instead of Visible, because
@@ -83,9 +84,16 @@ namespace MuseUi
             LayOut(top);
         }
 
-        internal static void Defer(Control top)
+        // For a page that gets another size while something else is being arranged. Its turn comes right after.
+        internal static void Defer(Control top) { dirty.Add(top); }
+
+        static void LayOutWaiting()
         {
-            if (batch > 0) dirty.Add(top);
+            if (Busy || dirty.Count == 0) return;
+            Control[] tops = new Control[dirty.Count];
+            dirty.CopyTo(tops);
+            dirty.Clear();
+            foreach (Control t in tops) LayOut(t);
         }
 
         static void LayOut(Control top)
@@ -107,11 +115,8 @@ namespace MuseUi
             {
                 if (!open) return;
                 open = false;
-                if (--batch > 0) return;
-                Control[] tops = new Control[dirty.Count];
-                dirty.CopyTo(tops);
-                dirty.Clear();
-                foreach (Control t in tops) LayOut(t);
+                batch--;
+                LayOutWaiting();
             }
         }
     }

@@ -56,6 +56,8 @@ namespace MuseBridgeTray
             Application.SetCompatibleTextRenderingDefault(false);
             UiScale.SetForTests(float.Parse(args[2], CultureInfo.InvariantCulture));
             CompanionForm.TestScreen = LayoutAudit.ReadSize(args[3]);
+            // GitHub runs the tests as administrator, which the app rightly complains about in Standard Mode.
+            typeof(Core).GetField("IsElevated").SetValue(null, false);
             bool small = CompanionForm.TestScreen.Width < 1400;
 
             foreach (string lang in args[1].Split(','))
