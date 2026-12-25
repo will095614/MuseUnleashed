@@ -10,6 +10,7 @@ guarantees consistent security settings:
   - XSRF checks kept enabled (ServerApp.disable_check_xsrf = False)
   - Cross-origin wildcard disabled (allow_origin = "", allow_origin_pat = "")
   - Sandbox mode wires SandboxContentsManager to block symlink/junction escapes
+  - Command history wired through command_log.py (fails open: Jupyter still starts)
 
 Password input is read ONLY via stdin (--password-stdin) or an existing hash
 preserved from jupyter_server_config.json -- never via command-line arguments
@@ -184,14 +185,23 @@ def build_config(
         "c.ServerApp.allow_remote_access = True",
         "c.ServerApp.open_browser = False",
         "c.ServerApp.port_retries = 0",
+        "",
+        "_cfg_dir = os.path.dirname(os.path.abspath(__file__))",
+        "if _cfg_dir not in sys.path:",
+        "    sys.path.insert(0, _cfg_dir)",
+        "",
+        "# Command history: lets the PC owner read what Muse ran in the Companion App.",
+        "# It must never stop Muse, so a failure here is reported and Jupyter starts anyway.",
+        "try:",
+        "    import command_log",
+        "    c.ServerApp.kernel_websocket_connection_class = command_log.install(_cfg_dir)",
+        "except Exception as _exc:",
+        "    print('MuseUnleashed: command history is off: %s' % _exc, file=sys.stderr)",
     ]
     if mode == "sandbox":
         py_lines.extend([
             "",
             "# Sandbox mode: block symlink and NTFS junction escapes out of SandboxDir",
-            "_cfg_dir = os.path.dirname(os.path.abspath(__file__))",
-            "if _cfg_dir not in sys.path:",
-            "    sys.path.insert(0, _cfg_dir)",
             "from sandbox_contents import SandboxContentsManager",
             "if SandboxContentsManager is None:",
             "    raise RuntimeError('SandboxContentsManager could not load jupyter_server')",

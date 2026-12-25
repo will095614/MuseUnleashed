@@ -14,7 +14,7 @@ Four optional skills (`skills/call-init`, `skills/call-agy`, `skills/call-gemini
 
 1. **Asked once in Muse chat:** After Core Cloud Handoff succeeds, Muse asks you once whether you want the optional Google Pack and which channels to enable, writing the answer to cloud `install-state.json` and syncing it to `<InstallRoot>\MuseBridge\Tray\install-state.json` on your PC.
 2. **Partial selection honored strictly:** If you enable only `gemini-web`, Muse will never probe or route to `agy` or `ai-studio` (and `check-all.py` keeps `agy CLI` as `SKIP`).
-3. **Add or remove channels anytime:** Ask Muse in chat to update `install-state.json`, or re-run `MuseUnleashed-Setup.exe` -> **Manage Optional Google Pack** and ask Muse to sync.
+3. **Add or remove channels anytime:** Ask Muse in chat to update `install-state.json`, or re-run `MuseUnleashed-Setup.exe` -> **Advanced options** -> **Optional Google add-ons** and ask Muse to sync.
 
 ## Important honest disclosures & risk boundaries
 
@@ -28,7 +28,7 @@ Four optional skills (`skills/call-init`, `skills/call-agy`, `skills/call-gemini
 
 Core PC uninstall (`MuseUnleashed-Setup.exe` -> **Uninstall**) does **not** automatically delete external Google Pack credentials or browser storage. If you enabled the optional Google Pack and want a complete cleanup:
 
-- **Disable pack state:** Run `MuseUnleashed-Setup.exe` -> **Manage Optional Google Pack** to turn off all channels (or edit/delete cloud `install-state.json` and `models.md`).
+- **Disable pack state:** Run `MuseUnleashed-Setup.exe` -> **Advanced options** -> **Optional Google add-ons** to turn off all channels (or edit/delete cloud `install-state.json` and `models.md`).
 - **`agy` CLI OAuth credentials (Windows PC):** Run `agy logout` in a local terminal for any signed-in account and remove local `agy` CLI configuration/credentials if you no longer use Antigravity CLI.
 - **Web Gemini & AI Studio cloud browser sessions:** Sign out of Google accounts inside Muse's cloud browser and clear site cookies if desired.
 - **AI Studio Playground custom System instructions:** Open AI Studio Playground in the cloud browser and clear/delete any custom System instructions previously entered there.

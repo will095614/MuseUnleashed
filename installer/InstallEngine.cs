@@ -12,10 +12,10 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
+using MuseUi;
 
 namespace MuseUnleashedSetup
 {
@@ -85,6 +85,8 @@ namespace MuseUnleashedSetup
         public string LogPath = "";
         public string ReportPath = "";
         public string ErrorMessage = "";
+        public string Rollback = ""; // "" = nothing to restore | done | partial
+        public List<string> Leftovers = new List<string>(); // Folders an uninstall could not delete
         public List<StepResult> Steps = new List<StepResult>();
     }
 
@@ -95,12 +97,15 @@ namespace MuseUnleashedSetup
         const string PythonDownloadUrl = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe";
         const string TailscaleDownloadUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi";
 
-        static readonly Regex SecretMaskRe = new Regex(
-            @"(?i)((?:hashed_password|password|passwd|token|api[_-]?key|secret|authorization|bearer)[""']?\s*[=:]\s*[""']?)([^\s""'&;,\}]+)",
-            RegexOptions.Compiled);
-        static readonly Regex HashMaskRe = new Regex(
-            @"(?i)(?:argon2:)?\$argon2(?:id|i|d)\$[^\s""'&;\}]+",
-            RegexOptions.Compiled);
+        // Every source file of MuseBridgeTray.exe. specs/install-manifest.json holds the same list, and
+        // scripts/check-docs.py compares them.
+        internal static readonly string[] TraySources = new string[]
+        {
+            "MuseBridgeTray.cs", "TrayStrings.cs", "TextMask.cs", "UiTheme.cs", "UiLayout.cs", "UiControls.cs",
+            "CommandHistory.cs", "TrayHandoffServer.cs", "CompanionForm.cs"
+        };
+        // Files of earlier versions that nothing uses any more.
+        static readonly string[] RetiredFiles = new string[] { @"MuseBridge\TrayTheme.cs" };
 
         readonly string primaryLogPath;
         string secondaryLogPath;
@@ -135,12 +140,7 @@ namespace MuseUnleashedSetup
             catch { }
         }
 
-        public static string MaskSecrets(string text)
-        {
-            if (string.IsNullOrEmpty(text)) return text;
-            string s = HashMaskRe.Replace(text, "argon2:***");
-            return SecretMaskRe.Replace(s, "$1***");
-        }
+        public static string MaskSecrets(string text) { return TextMask.Mask(text); }
 
         public void Log(string msg)
         {
@@ -374,12 +374,12 @@ namespace MuseUnleashedSetup
                 string deployed = File.ReadAllText(commitPath, Encoding.UTF8).TrimStart('\uFEFF').Trim();
                 if (!string.Equals(deployed, BuildInfo.CommitSha, StringComparison.OrdinalIgnoreCase))
                     return false;
-                string[] required = new string[] {
-                    @"MuseBridge\MuseBridgeTray.cs",
-                    @"MuseBridge\CompanionForm.cs",
+                List<string> required = new List<string> {
                     @"MuseBridge\JupyterConfig\build_jupyter_config.py",
+                    @"MuseBridge\JupyterConfig\command_log.py",
                     @"scripts\check-all.py"
                 };
+                foreach (string src in TraySources) required.Add(@"MuseBridge\" + src);
                 foreach (string rel in required)
                 {
                     if (!File.Exists(Path.Combine(installRoot, rel))) return false;
@@ -505,6 +505,14 @@ namespace MuseUnleashedSetup
             }
 
             bool isOverwrite = (effectiveAction == SetupAction.FreshOverwrite);
+            bool isNew = isOverwrite || effectiveAction == SetupAction.FreshInstall;
+            string foreign = isNew ? FindForeignItem(installRoot, sandboxDir, TrustedOwners(opt.InteractiveUserSid)) : null;
+            if (foreign != null)
+            {
+                outcome.ErrorMessage = ForeignFolderError + foreign;
+                ReportStep(outcome, "payload", "Payload verification & deployment", "FAIL", outcome.ErrorMessage);
+                return outcome;
+            }
             bool needsHandoff = (effectiveAction == SetupAction.FreshInstall ||
                 effectiveAction == SetupAction.FreshOverwrite ||
                 effectiveAction == SetupAction.RotatePassword ||
@@ -556,6 +564,12 @@ namespace MuseUnleashedSetup
                 }
 
                 Directory.CreateDirectory(installRoot);
+                if (isNew)
+                {
+                    CloseNewInstallRoot(installRoot, opt.Mode, opt.InteractiveUserSid);
+                    foreign = FindForeignItem(installRoot, sandboxDir, TrustedOwners(opt.InteractiveUserSid));
+                    if (foreign != null) throw new InvalidOperationException(ForeignFolderError + foreign);
+                }
                 Directory.CreateDirectory(trayDir);
                 secondaryLogPath = Path.Combine(trayDir, "install.log");
                 Log("=== Starting MuseUnleashed Setup action=" + opt.Action + " effective=" + effectiveAction +
@@ -680,7 +694,7 @@ namespace MuseUnleashedSetup
                     {
                         activePassword = File.ReadAllText(pwFile, Encoding.UTF8).TrimStart('\uFEFF').Trim();
                         if (string.IsNullOrEmpty(activePassword))
-                            throw new InvalidOperationException("Existing jupyter-password.txt is empty. Re-run Setup and choose Rotate Password explicitly.");
+                            throw new InvalidOperationException("Existing jupyter-password.txt is empty. Re-run Setup and choose Reset Connection Password explicitly.");
                         outcome.PasswordIsLocked = activePassword.Length >= 32;
                         outcome.PasswordPreservedWithoutPlaintext = false;
                         WritePasswordFileStrictAcl(pwFile, activePassword, opt.InteractiveUserSid);
@@ -717,7 +731,7 @@ namespace MuseUnleashedSetup
                         {
                             outcome.PasswordStatusNote =
                                 "Preserved existing legacy password (<32 chars) — it is NOT installer-locked. " +
-                                "Cloud login remains connected; choose Rotate Password anytime to upgrade to a 36-char locked password.";
+                                "Cloud login remains connected; choose Reset Connection Password anytime to upgrade to a 36-char locked password.";
                             Log("WARNING: " + outcome.PasswordStatusNote);
                             pwStepSummary = outcome.PasswordStatusNote;
                         }
@@ -747,11 +761,11 @@ namespace MuseUnleashedSetup
                             throw new InvalidOperationException(
                                 "No existing Jupyter password hash found in isolated JupyterConfig or legacy ~/.jupyter/jupyter_server_config.json, " +
                                 "and PC jupyter-password.txt is absent. Setup refuses to silently generate a new password that could disconnect cloud Muse. " +
-                                "Re-run Setup and explicitly choose Rotate Password to generate a new 36-char locked password.");
+                                "Re-run Setup and explicitly choose Reset Connection Password to generate a new 36-char locked password.");
                         }
                         outcome.PasswordStatusNote =
                             "Preserved existing Jupyter password hash while PC plaintext jupyter-password.txt is absent " +
-                            "(not installer-locked; cloud login remains connected). Re-run Setup and choose Rotate Password anytime to generate a new 36-char locked password.";
+                            "(not installer-locked; cloud login remains connected). Re-run Setup and choose Reset Connection Password anytime to generate a new 36-char locked password.";
                         Log("INFO: " + outcome.PasswordStatusNote);
                         pwStepSummary = outcome.PasswordStatusNote;
                     }
@@ -857,7 +871,11 @@ namespace MuseUnleashedSetup
                     !isOverwrite && effectiveAction != SetupAction.FreshInstall)
                 {
                     Log("Attempting automatic rollback from backup: " + outcome.BackupDir);
-                    TryRollbackFromBackup(installRoot, trayDir, configDir, venvDir, outcome.BackupDir, opt);
+                    outcome.Rollback = TryRollbackFromBackup(installRoot, trayDir, configDir, venvDir, outcome.BackupDir, opt) ? "done" : "partial";
+                    // These steps were just undone. Resuming must redo them: otherwise a resumed password
+                    // reset would find the restored old password and report it as the new one.
+                    cp.CompletedSteps.RemoveAll(delegate(string s) { return Array.IndexOf(UndoneByRollback, s) >= 0; });
+                    SetupCheckpointStore.Save(cp, opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, Directory.Exists(trayDir));
                 }
             }
             finally
@@ -983,8 +1001,12 @@ namespace MuseUnleashedSetup
             return restored;
         }
 
-        void TryRollbackFromBackup(string installRoot, string trayDir, string configDir, string venvDir, string backupDir, InstallOptions currentOpt)
+        internal static readonly string[] UndoneByRollback = new string[] { "password", "tray_and_acl", "firewall", "scheduled_tasks", "verify_bridge" };
+
+        // Returns true when every part of the previous installation could be restored.
+        bool TryRollbackFromBackup(string installRoot, string trayDir, string configDir, string venvDir, string backupDir, InstallOptions currentOpt)
         {
+            bool complete = true;
             try
             {
                 Log("Rollback: stopping running bridge processes...");
@@ -992,6 +1014,7 @@ namespace MuseUnleashedSetup
             }
             catch (Exception ex)
             {
+                complete = false;
                 Log("Rollback step (stop bridge) error: " + ex.Message);
             }
 
@@ -1017,6 +1040,7 @@ namespace MuseUnleashedSetup
             }
             catch (Exception ex)
             {
+                complete = false;
                 Log("Rollback step (restore files) error: " + ex.Message);
             }
 
@@ -1025,7 +1049,7 @@ namespace MuseUnleashedSetup
             if (!hasRestoredRuntime)
             {
                 Log("Rollback: no prior MuseBridgeTray runtime or settings found in backup; skipping system-state re-registration.");
-                return;
+                return complete;
             }
             InstallOptions restoredOpt = BuildRestoredOptionsFromSettings(settingsPath, currentOpt);
             Log("Rollback: parsed restored state mode=" + restoredOpt.Mode + " port=" + restoredOpt.Port +
@@ -1038,6 +1062,7 @@ namespace MuseUnleashedSetup
             }
             catch (Exception ex)
             {
+                complete = false;
                 Log("Rollback step (install ACLs) error: " + ex.Message);
             }
 
@@ -1051,6 +1076,7 @@ namespace MuseUnleashedSetup
                 }
                 catch (Exception ex)
                 {
+                    complete = false;
                     Log("Rollback step (password ACL) error: " + ex.Message);
                 }
             }
@@ -1062,6 +1088,7 @@ namespace MuseUnleashedSetup
             }
             catch (Exception ex)
             {
+                complete = false;
                 Log("Rollback step (Start Menu shortcut) error: " + ex.Message);
             }
 
@@ -1072,6 +1099,7 @@ namespace MuseUnleashedSetup
             }
             catch (Exception ex)
             {
+                complete = false;
                 Log("Rollback step (firewall rules) error: " + ex.Message);
             }
 
@@ -1082,6 +1110,7 @@ namespace MuseUnleashedSetup
             }
             catch (Exception ex)
             {
+                complete = false;
                 Log("Rollback step (scheduled tasks) error: " + ex.Message);
             }
 
@@ -1101,8 +1130,10 @@ namespace MuseUnleashedSetup
             }
             catch (Exception ex)
             {
+                complete = false;
                 Log("Rollback step (start bridge) error: " + ex.Message);
             }
+            return complete;
         }
 
         void DeployVerifiedPayload(string installRoot)
@@ -1138,6 +1169,7 @@ namespace MuseUnleashedSetup
                     File.Move(tmp, dst);
                 }
             }
+            foreach (string rel in RetiredFiles) TryDeleteFile(Path.Combine(installRoot, rel));
             File.WriteAllText(Path.Combine(installRoot, @"MuseBridge\build-commit.txt"), BuildInfo.CommitSha + "\n", new UTF8Encoding(false));
         }
 
@@ -1502,6 +1534,76 @@ namespace MuseUnleashedSetup
             catch { return null; }
         }
 
+        // ==================== KEEPING OTHER WINDOWS ACCOUNTS OUT ====================
+        // On many PCs every Windows account may create folders directly under C:\ and change what is in new
+        // ones. Setup runs programs from the install folder as administrator, so a new installation refuses
+        // files that another account put there first, and closes the folder before anything goes in.
+        const string ForeignFolderError = "The install folder contains files from another Windows account: ";
+        const string AdministratorsSid = "S-1-5-32-544";
+
+        internal static HashSet<string> TrustedOwners(string interactiveUserSid)
+        {
+            HashSet<string> sids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            sids.Add("S-1-5-18"); // SYSTEM
+            sids.Add(AdministratorsSid);
+            sids.Add("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"); // TrustedInstaller
+            using (WindowsIdentity me = WindowsIdentity.GetCurrent()) sids.Add(me.User.Value);
+            if (!string.IsNullOrEmpty(interactiveUserSid)) sids.Add(interactiveUserSid);
+            return sids;
+        }
+
+        // Returns the first file or folder that belongs to somebody else, or null. The workspace is skipped:
+        // Setup runs nothing from it.
+        internal static string FindForeignItem(string root, string workspace, HashSet<string> trustedOwners)
+        {
+            if (!Directory.Exists(root)) return null;
+            Stack<string> folders = new Stack<string>();
+            folders.Push(root);
+            while (folders.Count > 0)
+            {
+                string folder = folders.Pop();
+                try
+                {
+                    if (!IsOwnedBy(Directory.GetAccessControl(folder, AccessControlSections.Owner), trustedOwners)) return folder;
+                    // A link leads somewhere else; what matters here is who made it.
+                    if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) continue;
+                    foreach (string file in Directory.GetFiles(folder))
+                        if (!IsOwnedBy(File.GetAccessControl(file, AccessControlSections.Owner), trustedOwners)) return file;
+                    foreach (string sub in Directory.GetDirectories(folder))
+                        if (!string.Equals(sub, workspace, StringComparison.OrdinalIgnoreCase)) folders.Push(sub);
+                }
+                catch (UnauthorizedAccessException) { return folder; }
+                catch (PathTooLongException) { }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+            }
+            return null;
+        }
+
+        static bool IsOwnedBy(ObjectSecurity security, HashSet<string> trustedOwners)
+        {
+            IdentityReference owner = security.GetOwner(typeof(SecurityIdentifier));
+            return owner != null && trustedOwners.Contains(owner.Value);
+        }
+
+        internal static void CloseNewInstallRoot(string installRoot, string mode, string userSid)
+        {
+            // Closed already, by an earlier installation.
+            if (Directory.GetAccessControl(installRoot, AccessControlSections.Access).AreAccessRulesProtected) return;
+            string[] admins = new string[] { "S-1-5-18", AdministratorsSid };
+            if (string.Equals(mode, "sandbox", StringComparison.OrdinalIgnoreCase))
+                SetStrictDirectoryAcl(installRoot, admins, !string.IsNullOrEmpty(userSid) ? new string[] { userSid } : null, null, null);
+            else
+                SetStrictDirectoryAcl(installRoot, admins, null, new string[] { "S-1-5-32-545" }, null);
+        }
+
+        // Owners may change permissions whenever they like, so what Setup locks belongs to Administrators.
+        // Only an elevated process can hand something over; the tests run without elevation.
+        static void HandOverToAdministrators(ObjectSecurity security)
+        {
+            if (Preflight.IsCurrentProcessAdmin()) security.SetOwner(new SecurityIdentifier(AdministratorsSid));
+        }
+
         internal static void SetStrictDirectoryAcl(
             string dirPath,
             string[] fullControlSids,
@@ -1551,6 +1653,7 @@ namespace MuseUnleashedSetup
                         ds.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.Read | FileSystemRights.Synchronize, inh, PropagationFlags.None, AccessControlType.Allow));
                 }
             }
+            HandOverToAdministrators(ds);
             Directory.SetAccessControl(dirPath, ds);
         }
 
@@ -1589,6 +1692,7 @@ namespace MuseUnleashedSetup
                         fs.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.Read | FileSystemRights.Synchronize, AccessControlType.Allow));
                 }
             }
+            HandOverToAdministrators(fs);
             File.SetAccessControl(filePath, fs);
         }
 
@@ -1742,15 +1846,18 @@ namespace MuseUnleashedSetup
         string DeployTrayBinary(string installRoot, string trayDir)
         {
             string targetExe = Path.Combine(trayDir, "MuseBridgeTray.exe");
-            string csMain = Path.Combine(installRoot, @"MuseBridge\MuseBridgeTray.cs");
-            string csStrings = Path.Combine(installRoot, @"MuseBridge\TrayStrings.cs");
-            string csTheme = Path.Combine(installRoot, @"MuseBridge\TrayTheme.cs");
-            string csHandoff = Path.Combine(installRoot, @"MuseBridge\TrayHandoffServer.cs");
-            string csCompanion = Path.Combine(installRoot, @"MuseBridge\CompanionForm.cs");
+            string winManifest = Path.Combine(installRoot, @"MuseBridge\MuseBridgeTray.manifest");
+            StringBuilder sources = new StringBuilder();
+            bool allSources = true;
+            foreach (string name in TraySources)
+            {
+                string src = Path.Combine(installRoot, "MuseBridge", name);
+                allSources &= File.Exists(src);
+                sources.Append(" \"").Append(src).Append("\"");
+            }
             string iconIco = Path.Combine(installRoot, @"assets\muse-unleashed-icon.ico");
             string iconPng = Path.Combine(installRoot, @"assets\muse-unleashed-icon.png");
-            if (File.Exists(Preflight.Csc64Path) && File.Exists(csMain) && File.Exists(csStrings) &&
-                File.Exists(csTheme) && File.Exists(csHandoff) && File.Exists(csCompanion))
+            if (File.Exists(Preflight.Csc64Path) && File.Exists(winManifest) && allSources)
             {
                 string staged = Path.Combine(trayDir, "MuseBridgeTray.new.exe");
                 string refs =
@@ -1759,6 +1866,7 @@ namespace MuseUnleashedSetup
                     "/reference:C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\System.Web.Extensions.dll " +
                     "/reference:C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\System.Management.dll";
                 StringBuilder resArgs = new StringBuilder();
+                resArgs.Append(" \"/win32manifest:").Append(winManifest).Append("\"");
                 if (File.Exists(iconIco))
                 {
                     resArgs.Append(" \"/win32icon:").Append(iconIco).Append("\"");
@@ -1770,8 +1878,7 @@ namespace MuseUnleashedSetup
                 }
                 string outText;
                 int rc = RunHidden(Preflight.Csc64Path,
-                    "/nologo /target:winexe /codepage:65001 \"/out:" + staged + "\" " + refs + resArgs.ToString() +
-                    " \"" + csMain + "\" \"" + csStrings + "\" \"" + csTheme + "\" \"" + csHandoff + "\" \"" + csCompanion + "\"",
+                    "/nologo /target:winexe /codepage:65001 \"/out:" + staged + "\" " + refs + resArgs.ToString() + sources.ToString(),
                     60000, out outText, null);
                 if (rc == 0 && File.Exists(staged))
                 {
@@ -1830,14 +1937,33 @@ namespace MuseUnleashedSetup
             WriteJsonFile(settingsPath, d);
         }
 
+        internal static string CommandLogDirFor(string configDir)
+        {
+            return Path.Combine(Path.GetDirectoryName(configDir.TrimEnd('\\')), "CommandLog");
+        }
+
+        // command_log.py records nothing until its folder exists, so the folder must never exist with wider
+        // access than it will have in the end, not even for a moment.
+        static void CreateClosedDirectory(string dir, string[] fullControlSids)
+        {
+            if (Directory.Exists(dir) || !Directory.Exists(Path.GetDirectoryName(dir))) return;
+            DirectorySecurity closed = new DirectorySecurity();
+            closed.SetAccessRuleProtection(true, false);
+            foreach (string s in fullControlSids)
+                closed.AddAccessRule(new FileSystemAccessRule(TryParseSid(s), FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            Directory.CreateDirectory(dir, closed);
+        }
+
         internal static void ApplyStrictInstallAcls(string installRoot, string trayDir, string configDir, string venvDir, string mode, string userSid)
         {
             // Full mode:
             //   - installRoot, trayDir, venvDir: SYSTEM + Administrators (F), BUILTIN\Users (RX).
             //   - configDir (MuseBridge\JupyterConfig): SYSTEM + Administrators (F) + interactive user (R) ONLY
             //     (NEVER grant BUILTIN\Users on JupyterConfig so other local users cannot read password hashes).
+            //   - MuseBridge\CommandLog: same as configDir, because commands can contain private details.
             // Sandbox mode:
-            //   - All 4 dirs: SYSTEM + Administrators (F) + installing user (M); no broad groups.
+            //   - All 5 dirs: SYSTEM + Administrators (F) + installing user (M); no broad groups.
             // Uses brand-new protected DirectorySecurity/FileSecurity so stale explicit ACEs from
             // prior modes or older installs are completely removed.
             bool isSandbox = string.Equals(mode, "sandbox", StringComparison.OrdinalIgnoreCase);
@@ -1845,11 +1971,12 @@ namespace MuseUnleashedSetup
             string[] userOnly = !string.IsNullOrEmpty(userSid) ? new string[] { userSid } : null;
             string[] builtinUsers = new string[] { "S-1-5-32-545" };
 
-            string[] dirs = new string[] { installRoot, trayDir, configDir, venvDir };
-            foreach (string dir in dirs)
+            string commandLogDir = CommandLogDirFor(configDir);
+            CreateClosedDirectory(commandLogDir, adminSids);
+            foreach (string dir in new string[] { installRoot, trayDir, configDir, venvDir, commandLogDir })
             {
                 if (!Directory.Exists(dir)) continue;
-                bool isConfigDir = string.Equals(dir, configDir, StringComparison.OrdinalIgnoreCase);
+                bool isConfigDir = dir == configDir || dir == commandLogDir;
                 try
                 {
                     if (isSandbox)
@@ -2138,11 +2265,13 @@ namespace MuseUnleashedSetup
                 }
                 CleanupLegacyLaunchers(opt.InteractiveUserProfile);
 
+                List<string> toDelete = new List<string>();
                 if (opt.RemoveRuntimeData)
                 {
-                    TryDeleteDir(Path.Combine(installRoot, @"MuseBridge\Tray"));
-                    TryDeleteDir(Path.Combine(installRoot, @"MuseBridge\JupyterConfig"));
-                    TryDeleteDir(Path.Combine(installRoot, "jupyter-env"));
+                    toDelete.Add(Path.Combine(installRoot, @"MuseBridge\Tray"));
+                    toDelete.Add(Path.Combine(installRoot, @"MuseBridge\JupyterConfig"));
+                    toDelete.Add(Path.Combine(installRoot, @"MuseBridge\CommandLog"));
+                    toDelete.Add(Path.Combine(installRoot, "jupyter-env"));
                     TryDeleteFile(Path.Combine(installRoot, @"jupyter\config.json"));
                     TryDeleteFile(Path.Combine(installRoot, "RunLocalMuse.bat"));
                 }
@@ -2150,9 +2279,12 @@ namespace MuseUnleashedSetup
                 {
                     string sb = string.IsNullOrWhiteSpace(opt.SandboxDir) ? Path.Combine(installRoot, "workspace") : opt.SandboxDir;
                     if (IsSafeToDeleteDirectory(sb, opt.InteractiveUserProfile))
-                        TryDeleteDir(sb);
+                        toDelete.Add(sb);
                     else
+                    {
+                        outcome.Leftovers.Add(sb);
                         Log("Skipped unsafe workspace delete path: " + sb);
+                    }
                 }
                 if (opt.RemoveBackups)
                 {
@@ -2163,10 +2295,17 @@ namespace MuseUnleashedSetup
                         foreach (string d in Directory.GetDirectories(parent, prefix + "*"))
                         {
                             if (IsSafeToDeleteDirectory(d, opt.InteractiveUserProfile))
-                                TryDeleteDir(d);
+                                toDelete.Add(d);
                         }
                     }
                 }
+                foreach (string d in toDelete)
+                {
+                    TryDeleteDir(d);
+                    // Passwords and command history may be inside, so say so when something is still there.
+                    if (Directory.Exists(d)) outcome.Leftovers.Add(d);
+                }
+                if (outcome.Leftovers.Count > 0) Log("WARNING: could not delete completely: " + string.Join("; ", outcome.Leftovers.ToArray()));
                 ReportStep(outcome, "uninst_data", "Optional local data cleanup", "PASS",
                     "runtime=" + opt.RemoveRuntimeData + ", workspace=" + opt.RemoveWorkspaceData + ", backups=" + opt.RemoveBackups);
                 SetupCheckpointStore.Clear(opt.InteractiveUserProfile, opt.ElevatedAccountMismatch, installRoot, opt.PreviousInstallRootToClean);

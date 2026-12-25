@@ -24,12 +24,13 @@ This project grew out of the older [MuseForWindows](https://github.com/will09561
 |---|---|---|
 | **Best for** | People who like reading docs and running every PowerShell command themselves with Muse walking them through | Everyday users who want a guided app that installs, checks, pairs, and repairs cleanly in minutes |
 | **How you install** | No `.exe` installer — download/clone the repo and follow 10 manual steps guided by Muse (~20–30 minutes) | Run **`MuseUnleashed-Setup.exe`** (English, Traditional Chinese & Simplified Chinese chosen on the welcome screen; checks official digital signatures before installing missing Python or Tailscale). Source-only backup script `scripts/install-fallback.bat` is also included |
-| **If setup stops midway** | Note which step failed and ask Muse to help fix and re-run that PowerShell command | Saves your progress automatically after each step (no passwords stored). Re-opening Setup detects the pause and lets you **Resume** right where you stopped — even jumping straight back to pairing — or **Change settings & reinstall from scratch** |
+| **If setup stops midway** | Note which step failed and ask Muse to help fix and re-run that PowerShell command | Saves your progress automatically after each step (no passwords stored). Re-opening Setup detects the pause and lets you **continue where it stopped** — even jumping straight back to pairing — or **reinstall from scratch** |
 | **Web / mobile / desktop Muse** | Connects cloud Muse over Tailscale (no dependency on the desktop app) | Official Meta Muse Windows app is explicitly **optional** — web and mobile Muse work completely without taking extra `C:` drive space, and the desktop app coexists smoothly if installed |
 | **Connecting your PC to Muse** | Manual password/file handoff following the chat guide | Built-in **one-time PC-approved pairing**: paste a password-free message into Muse, match the 6-character code on both screens, and click **Approve & Connect Once** (includes **Refresh Code**, auto-close after one delivery, and file-attachment fallback) |
-| **Daily system tray tool** | Compact system tray icon with right-click menu plus a separate browser tutorial | Fixed-size 5-tab **MuseUnleashed Companion App** (Overview, Check & Repair, Connect / Re-pair, Searchable Masked Logs, Guide & About). Closing the window hides it to the tray without stopping your connection |
+| **Daily system tray tool** | Compact system tray icon with right-click menu plus a separate browser tutorial | Fixed-size 6-tab **MuseUnleashed Companion App** in English, Traditional Chinese, and Simplified Chinese (Overview, Command History, Check & Repair, Connect Muse, Logs, Guide & About). Closing the window hides it to the tray without stopping your connection |
+| **Seeing what Muse ran** | Server logs show logins and session starts, not the commands themselves | The **Command History** tab lists the exact code Muse sent, written down before it runs, with search, copy, and clear. Recognizable passwords and keys are masked, and the history is stored only on your PC |
 | **Health checks & repair** | Run `scripts/check-all.ps1` or ask Muse to follow the `fix-bridge` skill | Built-in **Check & Repair** tab with visual 6-segment results, one-click local repair, safe idle-kernel cleanup, and secret-free diagnostic copy (`fix-bridge` is retired into the app) |
-| **Updating & changing settings** | Paste the repo link in chat and run `update-all` | Re-run `MuseUnleashed-Setup.exe` anytime — it runs an automatic read-only health check, highlights the **(Recommended)** choice, and keeps 4 simple main actions (**Update or Repair**, **Connect / Re-pair**, **Switch Mode**, **Uninstall**) plus **Advanced options** (**Reset Password**, **Reinstall from scratch**, **Optional Google add-ons**) |
+| **Updating & changing settings** | Paste the repo link in chat and run `update-all` | Re-run `MuseUnleashed-Setup.exe` anytime — it runs an automatic read-only health check, highlights the **(Recommended)** choice, and keeps 4 simple main actions (**Update or Repair**, **Connect / Re-pair**, **Switch Mode**, **Uninstall**) plus **Advanced options** (**Reset Connection Password**, **Reinstall from scratch**, **Optional Google add-ons**) |
 | **Password & settings isolation** | Uses your setup password file; older layouts could share `~/.jupyter` settings | Automatically generates a locked 36-character random password stored with strict NTFS permissions outside your workspace, isolates Jupyter settings inside `MuseBridge\JupyterConfig` (never touches `~/.jupyter`), and keeps your existing password during updates and repairs |
 | **Standard (Sandbox) vs. Full mode** | Both Full (admin) and Sandbox (non-admin) supported; neither is a full OS jail since code runs as your Windows user | Same honest boundary, plus explicit mode choice on first run (never pre-selected), `SandboxContentsManager` blocking symlink/NTFS-junction escapes, and full permission cleanup whenever you switch modes |
 | **Optional Google tools** | `agy`, web Gemini, and AI Studio are woven into the main README, docs, and skills | Separated into an **Optional Google Pack** — the core Windows bridge has zero Google dependency, and Muse asks **once** after pairing whether you want any optional channels |
@@ -54,7 +55,7 @@ This project grew out of the older [MuseForWindows](https://github.com/will09561
 
 ## Getting started (3 simple steps)
 
-Already installed? Run `MuseUnleashed-Setup.exe` anytime — it checks your setup automatically, marks the **(Recommended)** option, and shows 4 simple choices (**Update or Repair**, **Connect / Re-pair with Muse**, **Switch Mode**, **Uninstall**) plus **Advanced options** (**Reset Password**, **Reinstall from scratch**, **Optional Google add-ons**).
+Already installed? Run `MuseUnleashed-Setup.exe` anytime — it checks your setup automatically, marks the **(Recommended)** option, and shows 4 simple choices (**Update or Repair**, **Connect / Re-pair with Muse**, **Switch Mode**, **Uninstall**) plus **Advanced options** (**Reset Connection Password**, **Reinstall from scratch**, **Optional Google add-ons**).
 
 > **Run Setup at your Windows PC:** Pairing finishes in Muse on desktop, web, or phone, while `MuseUnleashed-Setup.exe` itself runs on your Windows PC.
 
@@ -89,11 +90,12 @@ After setup, **MuseUnleashed** stays quietly in your Windows system tray (click 
 
 Click or double-click the tray icon anytime (or launch **Start MuseUnleashed** from the Start Menu) to open the **MuseUnleashed Companion App**:
 
-1. **Overview:** Live connection status, Tailscale IP with 1-click copy, access mode, and quick actions (Restart Jupyter, Restart Tailscale, Tailscale Admin Console, Copy Repo URL).
-2. **Check & Repair:** Visual 6-segment health check, one-click local repair, safe idle-kernel cleanup, and 1-click secret-free diagnostic report copy.
-3. **Connect / Pair with Muse:** Built-in one-time pairing using your existing password (without resetting it), fallback password folder button, and 1-click copy for the 3-line persistent Muse instructions.
-4. **Logs:** Searchable, secret-redacted viewer for all 6 local log files.
-5. **Guide & About:** Plain-language tips, offline visual guide (`MuseBridge-Tutorial.html`), quick folder buttons, project info, and the **Stop & Exit** button.
+1. **Overview:** Live connection status, the latest commands, Tailscale IP with 1-click copy, access mode, and quick actions (Restart Jupyter, Restart Tailscale, Tailscale Admin Console).
+2. **Command History:** The exact commands Muse ran on this PC, with time, result, search, copy, and clear.
+3. **Check & Repair:** Visual 6-segment health check in plain language, one-click local repair, safe idle-kernel cleanup, and 1-click secret-free diagnostic report copy.
+4. **Connect Muse:** Built-in one-time pairing using your existing password (without resetting it), fallback password folder button, and 1-click copy for the 3-line persistent Muse instructions.
+5. **Logs:** Searchable, secret-redacted viewer for all 6 local log files.
+6. **Guide & About:** Plain-language tips, offline visual guide (`MuseBridge-Tutorial.html`), quick folder buttons, project info, and the **Stop & Exit** button.
 
 **Closing vs. Stopping:** Closing the Companion App window (`X` or `Esc`) only hides it back to the system tray — it **never** stops your bridge. Only clicking **Stop & Exit** (or right-clicking the tray icon -> **Exit**) after confirming stops Jupyter and disconnects Tailscale.
 
@@ -101,8 +103,9 @@ Click or double-click the tray icon anytime (or launch **Start MuseUnleashed** f
 
 - **Standard Mode vs. Full Mode:** Standard Mode runs non-elevated (`Limited`) and locks remote file browsing to your chosen workspace folder (note: it is not a full OS jail, as code still runs under your signed-in Windows account). Full Mode runs with administrator privileges across your PC.
 - **Locked random password:** Setup creates a 36-character random password stored with strict NTFS permissions outside your workspace folder. You can re-pair anytime without changing it, or re-run Setup -> **Reset Connection Password** to generate a new password and immediately disconnect old sessions.
+- **What the command history can and cannot show:** It records every piece of code Muse sends through MuseUnleashed, before it runs, and keeps about 30 MB. It does not record output or files that Muse copies to or from the PC, and `python job.py` appears as that one line. It is a convenience view, not a tamper-proof audit log: in Full Mode, code runs as administrator and could change any file on the PC, including the history.
 - **Single-owner access & zero telemetry:** Never share `jupyter-password.txt`, `config.json`, or Tailscale access with anyone else. MuseUnleashed sends zero telemetry.
-- **If something goes wrong:** Click the tray icon -> **Check & Repair**, or re-run `MuseUnleashed-Setup.exe` -> **Repair**.
+- **If something goes wrong:** Click the tray icon -> **Check & Repair**, or re-run `MuseUnleashed-Setup.exe` -> **Update or Repair**.
 - **Emergency revocation (lost PC or suspected leak):**
   1. Immediately open `https://login.tailscale.com/admin/machines` from any trusted device and **remove/revoke** the PC from your tailnet.
   2. On the PC (if accessible): right-click Tray -> **Exit (stop Jupyter & Tailscale)**, then run `MuseUnleashed-Setup.exe` -> **Reset Connection Password** or **Uninstall**.
@@ -143,8 +146,9 @@ Muse (Cloud: web, mobile, or optional desktop app)
   │
   ├── Tailscale encrypted tunnel (IPv4 100.64.0.0/10 only, port 8888)
   │     └── Your Windows PC (<MuseUnleashed>\)
-  │           ├── MuseBridge\Tray\MuseBridgeTray.exe   (Companion App, Tray, Check & Repair, Pairing, Logs, Watchdog)
-  │           ├── MuseBridge\JupyterConfig\            (isolated JUPYTER_CONFIG_DIR; terminals & token auth disabled)
+  │           ├── MuseBridge\Tray\MuseBridgeTray.exe   (Companion App, Command History, Check & Repair, Pairing, Logs, Watchdog)
+  │           ├── MuseBridge\JupyterConfig\            (isolated JUPYTER_CONFIG_DIR; terminals & token auth disabled; command recorder)
+  │           ├── MuseBridge\CommandLog\               (command history, readable only by you and administrators)
   │           └── jupyter-env\                         (isolated Python venv + JupyterLab)
   │
   └── [Optional Google Pack — ONLY if opted in via install-state.json]
@@ -174,10 +178,11 @@ Muse (Cloud: web, mobile, or optional desktop app)
   - [docs/install-steps.md](docs/install-steps.md) — Installer mechanical step specification (synced with `specs/install-manifest.json`), fallback install, and full Uninstall checklist
   - [MuseBridge/MuseBridge-Tutorial.html](MuseBridge/MuseBridge-Tutorial.html) — Offline visual guide, Companion App reference, and FAQ
   - [docs/architecture.md](docs/architecture.md) — Core vs optional pack architecture, isolated `JupyterConfig`, and concurrency boundaries
-  - [docs/tray.md](docs/tray.md) — Tray Companion App (5 tabs), close-to-tray semantics, single-instance wake-up, watchdog, and Exit semantics
+  - [docs/tray.md](docs/tray.md) — Tray Companion App (6 tabs), close-to-tray semantics, single-instance wake-up, watchdog, and Exit semantics
   - [docs/tailscale.md](docs/tailscale.md) — Tailscale setup, non-Google IdP key expiry, IP change recovery, firewall, and optional ACL narrowing
-  - [docs/jupyter.md](docs/jupyter.md) — Driver, kernel protocol & safety guards, `SandboxContentsManager`, and WMI long tasks
+  - [docs/jupyter.md](docs/jupyter.md) — Driver, kernel protocol & safety guards, `SandboxContentsManager`, command history, and WMI long tasks
   - [docs/browser.md](docs/browser.md) — Core cloud browser defaults (Tailscale admin console & routine browsing)
+  - [docs/security-design-decisions.md](docs/security-design-decisions.md) — Deliberate security decisions, their limits, and what reviewers should still report
 - **Optional Google Pack:**
   - [docs/google-pack/README.md](docs/google-pack/README.md) — Optional Google Pack overview, regional/account disclaimers, and channel management
   - [docs/google-pack/quota-routing.md](docs/google-pack/quota-routing.md) — Optional dispatch decision tree and pre-dispatch rules

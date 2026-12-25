@@ -5,10 +5,10 @@ All artifacts are written strictly inside a temporary directory outside the
 repository and deleted in tearDown. Never modifies live tasks, firewall rules,
 or C:\\MuseUnleashed.
 """
+import ctypes
 import hashlib
 import json
 import os
-import platform
 import shutil
 import socket
 import subprocess
@@ -22,12 +22,14 @@ import zipfile
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "jupyter"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import handoff  # noqa: E402
-CSC64 = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+from cs_tools import (  # noqa: E402
+    ENGINE_SOURCES, HAS_CSC, NO_WIN, TRAY_SOURCES, WIZARD_SOURCES, compile_cs, icon_resources, write_cs,
+)
 
 
-@unittest.skipUnless(platform.system() == "Windows" and os.path.isfile(CSC64), "Windows + csc.exe required")
+@unittest.skipUnless(HAS_CSC, "Windows + csc.exe required")
 class BuildAndCSharpTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="muse_build_test_")
@@ -98,10 +100,11 @@ class BuildAndCSharpTests(unittest.TestCase):
             self.assertIn("_embedded/MuseBridgeTray.exe", names)
             self.assertIn("assets/muse-unleashed-icon.ico", names)
             self.assertIn("assets/muse-unleashed-icon.png", names)
-            self.assertIn("MuseBridge/TrayStrings.cs", names)
-            self.assertIn("MuseBridge/TrayTheme.cs", names)
-            self.assertIn("MuseBridge/TrayHandoffServer.cs", names)
-            self.assertIn("MuseBridge/CompanionForm.cs", names)
+            for src in TRAY_SOURCES:
+                self.assertIn("MuseBridge/" + os.path.basename(src), names)
+            # Everything that recompiles or records on the user's PC has to be in the package.
+            for rel in ("MuseBridgeTray.manifest", "JupyterConfig/command_log.py", "JupyterConfig/text_mask.py"):
+                self.assertIn("MuseBridge/" + rel, names)
             self.assertIn("specs/install-manifest.json", names)
             self.assertIn("skills/muse-pc/SKILL.md", names)
             self.assertNotIn("skills/fix-bridge/SKILL.md", names)
@@ -138,33 +141,11 @@ class BuildAndCSharpTests(unittest.TestCase):
             self.assertEqual(tres_chk.returncode, 0, "Tray resource check failed:\n%s\n%s" % (tres_chk.stdout, tres_chk.stderr))
 
         # Compile non-UAC console test binary of installer/*.cs with the verified payload & icon resources
-        harness_exe = os.path.join(self.tmp, "harness.exe")
-        fw = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
-        inst_dir = os.path.join(REPO_ROOT, "installer")
-        icon_ico = os.path.join(REPO_ROOT, "assets", "muse-unleashed-icon.ico")
-        icon_png = os.path.join(REPO_ROOT, "assets", "muse-unleashed-icon.png")
-        cs_files = [
-            os.path.join(inst_dir, f)
-            for f in ("BuildInfo.cs", "UiStrings.cs", "MuseTheme.cs", "Preflight.cs", "HandoffServer.cs", "InstallEngine.cs", "WizardForm.cs", "Program.cs")
-        ]
-        cres = subprocess.run(
-            [
-                CSC64, "/nologo", "/target:exe", "/codepage:65001",
-                "/win32icon:%s" % icon_ico,
-                "/resource:%s,MuseUnleashed.payload.zip" % extracted_zip,
-                "/resource:%s,MuseUnleashed.app-icon.ico" % icon_ico,
-                "/resource:%s,MuseUnleashed.app-icon.png" % icon_png,
-                "/out:%s" % harness_exe,
-                "/reference:%s\\System.Windows.Forms.dll" % fw,
-                "/reference:%s\\System.Drawing.dll" % fw,
-                "/reference:%s\\System.Web.Extensions.dll" % fw,
-                "/reference:%s\\System.Management.dll" % fw,
-                "/reference:%s\\System.IO.Compression.dll" % fw,
-                "/reference:%s\\System.IO.Compression.FileSystem.dll" % fw,
-            ] + cs_files,
-            capture_output=True, text=True, creationflags=NO_WIN, timeout=60,
+        harness_exe = compile_cs(
+            os.path.join(self.tmp, "harness.exe"),
+            WIZARD_SOURCES + [os.path.join(REPO_ROOT, "installer", "Program.cs")],
+            resources=[(extracted_zip, "MuseUnleashed.payload.zip")] + icon_resources("MuseUnleashed"),
         )
-        self.assertEqual(cres.returncode, 0, "Harness compile failed:\n%s\n%s" % (cres.stdout, cres.stderr))
 
         v_out = subprocess.run([harness_exe, "--version"], capture_output=True, text=True, creationflags=NO_WIN, timeout=30)
         self.assertEqual(v_out.returncode, 0)
@@ -248,22 +229,12 @@ namespace MuseUnleashedSetup {
     }
 }
 '''
-        with open(driver_cs, "w", encoding="utf-8-sig", newline="\n") as fh:
-            fh.write(cs_src)
-
-        fw = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
-        cres = subprocess.run(
-            [
-                CSC64, "/nologo", "/target:exe", "/codepage:65001",
-                "/out:%s" % driver_exe,
-                "/reference:%s\\System.Web.Extensions.dll" % fw,
-                os.path.join(REPO_ROOT, "installer", "BuildInfo.cs"),
-                os.path.join(REPO_ROOT, "installer", "HandoffServer.cs"),
-                driver_cs,
-            ],
-            capture_output=True, text=True, creationflags=NO_WIN, timeout=60,
-        )
-        self.assertEqual(cres.returncode, 0, "C# HandoffDriver compile failed:\n%s\n%s" % (cres.stdout, cres.stderr))
+        # Compiled alone on purpose: the pairing server must not depend on the window code.
+        compile_cs(driver_exe, [
+            os.path.join(REPO_ROOT, "installer", "BuildInfo.cs"),
+            os.path.join(REPO_ROOT, "installer", "HandoffServer.cs"),
+            write_cs(driver_cs, cs_src),
+        ])
 
         # 1. Approve flow + malformed HTTP / negative Content-Length / malformed JSON + anti-replay
         proc = subprocess.Popen(
@@ -502,8 +473,9 @@ namespace MuseUnleashedSetup {
             self.assertNotIn("jupyter/install-state.json", names)
 
     def test_wizard_mode_radio_buttons_strictly_mutually_exclusive(self):
-        """Non-UAC WinForms regression test: Full and Sandbox RadioButtons in separate Panels
-        must remain strictly mutually exclusive across FreshInstall and SwitchMode toggles."""
+        """Non-UAC WinForms regression test: Full and Standard Mode stay mutually exclusive across
+        FreshInstall and SwitchMode, nothing is ever pre-selected on a new installation, wrong input is
+        refused on the page itself, and a retry repeats exactly the steps a rollback has undone."""
         driver_cs = os.path.join(self.tmp, "WizardModeDriver.cs")
         driver_exe = os.path.join(self.tmp, "WizardModeDriver.exe")
         cs_src = r'''using System;
@@ -528,10 +500,18 @@ namespace MuseUnleashedSetup {
             pfFresh.ExistingInstallFound = false;
 
             using (WizardForm form = new WizardForm(pfFresh)) {
+                form.StartPosition = FormStartPosition.Manual;
+                form.Location = new System.Drawing.Point(-32000, -32000);
+                form.ShowInTaskbar = false;
+                form.Show();
                 form.TestOpenModePage(SetupAction.FreshInstall);
-                Assert(form.TestRadiosInSeparatePanels, "Expected rbModeFull and rbModeSandbox in separate Panels");
                 Assert(!form.TestFullChecked && !form.TestSandboxChecked, "FreshInstall must not pre-select any mode");
-                Assert(!form.TestSandboxPathEnabled, "FreshInstall SandboxDir should start disabled");
+                Assert(!form.TestSandboxPathEnabled, "FreshInstall SandboxDir should start hidden");
+                Assert(!form.TestNextEnabled, "Install must stay off until the user has chosen a mode");
+                form.TestFocusModes(); // Windows normally selects a radio button that gets the keyboard focus.
+                Application.DoEvents();
+                Assert(!form.TestFullChecked && !form.TestSandboxChecked, "Moving the keyboard focus must not choose a mode");
+                Assert(!form.TestNextEnabled, "Moving the keyboard focus must not enable Install");
 
                 for (int round = 0; round < 2; round++) {
                     form.TestSelectModeFull();
@@ -555,6 +535,23 @@ namespace MuseUnleashedSetup {
                 Assert(form.TestSandboxPathEnabled, "Language toggle broke txtSandboxPath.Enabled");
                 form.TestSelectModeFull();
                 Assert(form.TestFullChecked && !form.TestSandboxChecked, "Post-lang-toggle Full selection failed");
+                Assert(form.TestNextEnabled, "Install must be available once a mode is chosen");
+
+                // Wrong input keeps the user on the page and says why; nothing starts.
+                string[][] wrong = new string[][] {
+                    new string[] { "80", @"C:\MuseUnleashed", "InvalidPort" }, new string[] { "88888", @"C:\MuseUnleashed", "InvalidPort" },
+                    new string[] { "x", @"C:\MuseUnleashed", "InvalidPort" }, new string[] { "8888", @"C:\", "" }, new string[] { "8888", "", "" },
+                    new string[] { "8888", fakeProfile, "" }
+                };
+                foreach (string[] w in wrong) {
+                    form.TestPort = w[0]; form.TestInstallPath = w[1];
+                    form.TestClickNext();
+                    Assert(form.TestCurrentPage == WizardPage.Mode, "Wrong input must stay on the page: " + w[0] + " " + w[1]);
+                    Assert(form.TestModeProblem.Length > 0 && (w[2].Length == 0 || form.TestModeProblem == w[2]), "No reason shown for " + w[0] + " " + w[1] + ": " + form.TestModeProblem);
+                }
+                form.TestPort = "8889";
+                Assert(form.TestModeProblem == "", "The reason must disappear as soon as the input changes");
+                form.Close();
             }
 
             // 2. SwitchMode toggle sequence: existing Full -> suggested Sandbox -> Full -> Sandbox -> Back reset
@@ -596,14 +593,15 @@ namespace MuseUnleashedSetup {
                 }
 
                 // Edit port & boot flag, toggle language to capture into options, then click Back -> must reset from preflight!
-                form.TestPort = 8899;
+                form.TestPort = "8899";
                 form.TestHasBootTask = false;
                 form.TestToggleLanguage();
-                Assert(form.TestPort == 8899 && !form.TestHasBootTask, "Language toggle should capture current inputs");
+                Assert(form.TestPort == "8899" && !form.TestHasBootTask, "Language toggle must keep what was typed");
                 form.TestNavigateBack();
                 Assert(form.TestOptionsMode == "full", "Back from SwitchMode must restore ExistingMode=full");
-                Assert(form.TestPort == 8888, "Back from SwitchMode must restore ExistingPort=8888");
-                Assert(form.TestHasBootTask, "Back from SwitchMode must restore ExistingHasBootTask=true");
+                Assert(form.TestOptionsPort == 8888, "Back from SwitchMode must restore ExistingPort=8888");
+                form.TestOpenModePage(SetupAction.SwitchMode);
+                Assert(form.TestPort == "8888" && form.TestHasBootTask, "Back from SwitchMode must restore port and automatic startup");
             }
 
             // 3. SwitchMode starting from existing Sandbox -> suggests Full -> toggles Sandbox -> Full
@@ -672,36 +670,29 @@ namespace MuseUnleashedSetup {
                 Assert(!form.TestCopyErrorVisible, "Success outcome must hide Copy Error button");
             }
 
+            // 5. "Try again" keeps finished steps, except those a rollback has undone. A password reset that kept
+            //    them would find the restored old password and report it as the new one.
+            using (WizardForm form = new WizardForm(pfFresh)) {
+                foreach (string rollback in new string[] { "", "done", "partial" }) {
+                    form.TestOpenProgressPageForSimulation(SetupAction.RotatePassword);
+                    foreach (string id in new string[] { "payload", "python", "tailscale", "venv_jupyter", "password", "tray_and_acl" }) form.TestSimulateStep(id, "PASS", "ok");
+                    form.TestSimulateStep("firewall", "RUN", "...");
+                    form.TestSimulateOutcome(new InstallOutcome { Success = false, ErrorMessage = "x", Rollback = rollback });
+                    System.Collections.Generic.List<string> kept = form.TestRetryKeepsSteps();
+                    Assert(kept.Contains("payload") && kept.Contains("venv_jupyter"), "Retry must keep finished downloads");
+                    Assert(!kept.Contains("firewall"), "Retry must repeat the failed step");
+                    Assert(kept.Contains("password") == (rollback == ""), "Rollback '" + rollback + "': wrong decision about the password step");
+                    Assert(kept.Contains("tray_and_acl") == (rollback == ""), "Rollback '" + rollback + "': wrong decision about the tray step");
+                }
+            }
+
             Console.WriteLine("PASS_WIZARD_MODE_RADIOS");
             return 0;
         }
     }
 }
 '''
-        with open(driver_cs, "w", encoding="utf-8-sig", newline="\n") as fh:
-            fh.write(cs_src)
-
-        fw = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
-        inst_dir = os.path.join(REPO_ROOT, "installer")
-        cs_files = [
-            os.path.join(inst_dir, f)
-            for f in ("BuildInfo.cs", "UiStrings.cs", "MuseTheme.cs", "Preflight.cs", "HandoffServer.cs", "InstallEngine.cs", "WizardForm.cs")
-        ] + [driver_cs]
-        cres = subprocess.run(
-            [
-                CSC64, "/nologo", "/warn:4", "/target:exe", "/codepage:65001",
-                "/out:%s" % driver_exe,
-                "/reference:%s\\System.Windows.Forms.dll" % fw,
-                "/reference:%s\\System.Drawing.dll" % fw,
-                "/reference:%s\\System.Web.Extensions.dll" % fw,
-                "/reference:%s\\System.Management.dll" % fw,
-                "/reference:%s\\System.IO.Compression.dll" % fw,
-                "/reference:%s\\System.IO.Compression.FileSystem.dll" % fw,
-            ] + cs_files,
-            capture_output=True, text=True, creationflags=NO_WIN, timeout=60,
-        )
-        self.assertEqual(cres.returncode, 0, "WizardModeDriver compile failed:\n%s\n%s" % (cres.stdout, cres.stderr))
-        self.assertEqual(cres.stdout.strip(), "", "Unexpected compiler warnings:\n%s" % cres.stdout)
+        compile_cs(driver_exe, WIZARD_SOURCES + [write_cs(driver_cs, cs_src)])
 
         fake_profile = os.path.join(self.tmp, "fake_user")
         os.makedirs(fake_profile, exist_ok=True)
@@ -847,28 +838,7 @@ namespace MuseUnleashedSetup {
     }
 }
 '''
-        with open(driver_cs, "w", encoding="utf-8-sig", newline="\n") as fh:
-            fh.write(cs_src)
-
-        fw = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
-        inst_dir = os.path.join(REPO_ROOT, "installer")
-        cs_files = [
-            os.path.join(inst_dir, f)
-            for f in ("BuildInfo.cs", "UiStrings.cs", "Preflight.cs", "HandoffServer.cs", "InstallEngine.cs")
-        ] + [driver_cs]
-        cres = subprocess.run(
-            [
-                CSC64, "/nologo", "/warn:4", "/target:exe", "/codepage:65001",
-                "/out:%s" % driver_exe,
-                "/reference:%s\\System.Web.Extensions.dll" % fw,
-                "/reference:%s\\System.Management.dll" % fw,
-                "/reference:%s\\System.IO.Compression.dll" % fw,
-                "/reference:%s\\System.IO.Compression.FileSystem.dll" % fw,
-            ] + cs_files,
-            capture_output=True, text=True, creationflags=NO_WIN, timeout=60,
-        )
-        self.assertEqual(cres.returncode, 0, "ShortcutRollbackDriver compile failed:\n%s\n%s" % (cres.stdout, cres.stderr))
-        self.assertEqual(cres.stdout.strip(), "", "Unexpected compiler warnings:\n%s" % cres.stdout)
+        compile_cs(driver_exe, ENGINE_SOURCES + [write_cs(driver_cs, cs_src)])
 
         run_res = subprocess.run([driver_exe, self.tmp], capture_output=True, text=True, creationflags=NO_WIN, timeout=30)
         self.assertEqual(run_res.returncode, 0, "ShortcutRollbackDriver failed:\n%s\n%s" % (run_res.stdout, run_res.stderr))
@@ -950,6 +920,8 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 namespace MuseUnleashedSetup {
     static class AclDriver {
+        static void Check(bool ok, string what) { if (!ok) throw new InvalidOperationException("ASSERT FAILED: " + what); }
+
         static int Main(string[] args) {
             string action = args[0];
             string root = args[1];
@@ -957,6 +929,8 @@ namespace MuseUnleashedSetup {
             string trayDir = Path.Combine(root, @"MuseBridge\Tray");
             string cfgDir = Path.Combine(root, @"MuseBridge\JupyterConfig");
             string venvDir = Path.Combine(root, "jupyter-env");
+            string logDir = InstallEngine.CommandLogDirFor(cfgDir);
+            string logFile = Path.Combine(logDir, "commands.jsonl");
             string pwFile = Path.Combine(trayDir, "jupyter-password.txt");
             string cfgJson = Path.Combine(cfgDir, "jupyter_server_config.json");
             string cfgPy = Path.Combine(cfgDir, "jupyter_server_config.py");
@@ -978,6 +952,34 @@ namespace MuseUnleashedSetup {
                 InstallEngine.SetStrictFileAcl(pwFile,
                     new string[] { "S-1-5-18", "S-1-5-32-544", userSid }, null,
                     new string[] { "S-1-5-32-545" });
+            } else if (action == "new_root") {
+                // A folder as another account may have left it: open to everybody, with something inside.
+                string fresh = root + "_new", inner = Path.Combine(fresh, "jupyter-env"), work = Path.Combine(fresh, "workspace");
+                Directory.CreateDirectory(inner);
+                Directory.CreateDirectory(work);
+                File.WriteAllText(Path.Combine(inner, "python.exe"), "x");
+                File.WriteAllText(Path.Combine(work, "notes.txt"), "x");
+                System.Collections.Generic.HashSet<string> trusted = InstallEngine.TrustedOwners(userSid);
+                Check(InstallEngine.FindForeignItem(root + "_missing", work, trusted) == null, "a folder that does not exist yet is fine");
+                Check(InstallEngine.FindForeignItem(fresh, work, trusted) == null, "the user's own files are fine");
+                trusted.Clear();
+                Check(InstallEngine.FindForeignItem(fresh, work, trusted) == fresh, "a folder made by somebody else must be found");
+                trusted.Add(Directory.GetAccessControl(fresh, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)).Value);
+                Check(InstallEngine.FindForeignItem(fresh, work, trusted) == null, "every owner is trusted now");
+
+                InstallEngine.CloseNewInstallRoot(fresh, args[2], userSid);
+                DirectorySecurity closed = Directory.GetAccessControl(fresh);
+                Check(closed.AreAccessRulesProtected, "a new folder must be closed at once");
+                foreach (FileSystemAccessRule r in closed.GetAccessRules(true, true, typeof(SecurityIdentifier))) {
+                    string sid = r.IdentityReference.Value;
+                    bool writes = (r.FileSystemRights & (FileSystemRights.WriteData | FileSystemRights.ChangePermissions)) != 0;
+                    bool mayWrite = sid == "S-1-5-18" || sid == "S-1-5-32-544" || (args[2] == "sandbox" && sid == userSid);
+                    Check(!writes || mayWrite, sid + " may write to the new folder in " + args[2] + " mode");
+                }
+                InstallEngine.SetStrictDirectoryAcl(fresh, new string[] { userSid, "S-1-5-18", "S-1-5-32-544" }, null, null, null);
+                Directory.Delete(fresh, true);
+            } else if (action == "write_log") {
+                File.WriteAllText(logFile, "{}\n"); // As Jupyter does: no explicit permissions, only the folder's.
             } else if (action == "apply_full") {
                 InstallEngine.ApplyStrictInstallAcls(root, trayDir, cfgDir, venvDir, "full", userSid);
                 InstallEngine.ApplyPasswordFileStrictAcl(pwFile, userSid);
@@ -985,7 +987,7 @@ namespace MuseUnleashedSetup {
                 InstallEngine.ApplyStrictInstallAcls(root, trayDir, cfgDir, venvDir, "sandbox", userSid);
                 InstallEngine.ApplyPasswordFileStrictAcl(pwFile, userSid);
             } else if (action == "cleanup") {
-                foreach (string d in new string[] { root, trayDir, cfgDir, venvDir }) {
+                foreach (string d in new string[] { root, trayDir, cfgDir, venvDir, logDir }) {
                     if (Directory.Exists(d))
                         InstallEngine.SetStrictDirectoryAcl(d, new string[] { userSid, "S-1-5-18", "S-1-5-32-544" }, null, null, null);
                 }
@@ -1000,28 +1002,7 @@ namespace MuseUnleashedSetup {
     }
 }
 '''
-        with open(driver_cs, "w", encoding="utf-8-sig", newline="\n") as fh:
-            fh.write(cs_src)
-
-        fw = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
-        inst_dir = os.path.join(REPO_ROOT, "installer")
-        cs_files = [
-            os.path.join(inst_dir, f)
-            for f in ("BuildInfo.cs", "UiStrings.cs", "Preflight.cs", "HandoffServer.cs", "InstallEngine.cs")
-        ] + [driver_cs]
-        cres = subprocess.run(
-            [
-                CSC64, "/nologo", "/warn:4", "/target:exe", "/codepage:65001",
-                "/out:%s" % driver_exe,
-                "/reference:%s\\System.Web.Extensions.dll" % fw,
-                "/reference:%s\\System.Management.dll" % fw,
-                "/reference:%s\\System.IO.Compression.dll" % fw,
-                "/reference:%s\\System.IO.Compression.FileSystem.dll" % fw,
-            ] + cs_files,
-            capture_output=True, text=True, creationflags=NO_WIN, timeout=60,
-        )
-        self.assertEqual(cres.returncode, 0, "AclDriver compile failed:\n%s\n%s" % (cres.stdout, cres.stderr))
-        self.assertEqual(cres.stdout.strip(), "", "Unexpected compiler warnings:\n%s" % cres.stdout)
+        compile_cs(driver_exe, ENGINE_SOURCES + [write_cs(driver_cs, cs_src)])
 
         inst_root = os.path.join(self.tmp, "acl_root")
         tray_dir = os.path.join(inst_root, "MuseBridge", "Tray")
@@ -1030,16 +1011,32 @@ namespace MuseUnleashedSetup {
         pw_file = os.path.join(tray_dir, "jupyter-password.txt")
         cfg_json = os.path.join(cfg_dir, "jupyter_server_config.json")
         cfg_py = os.path.join(cfg_dir, "jupyter_server_config.py")
-        all_dirs = [inst_root, tray_dir, cfg_dir, venv_dir]
+        log_dir = os.path.join(inst_root, "MuseBridge", "CommandLog")
+        log_file = os.path.join(log_dir, "commands.jsonl")
+        all_dirs = [inst_root, tray_dir, cfg_dir, venv_dir, log_dir]
         jcfg_paths = [cfg_dir, cfg_json, cfg_py]
         user_prof = os.environ.get("USERPROFILE", "")
 
-        def _run_acl(act):
-            r = subprocess.run([driver_exe, act, inst_root], capture_output=True, text=True, creationflags=NO_WIN, timeout=30)
+        elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+        def _run_acl(act, *more):
+            r = subprocess.run([driver_exe, act, inst_root] + list(more), capture_output=True, text=True, creationflags=NO_WIN, timeout=30)
             self.assertEqual(r.returncode, 0, "AclDriver %s failed:\n%s\n%s" % (act, r.stdout, r.stderr))
             return r.stdout.strip().split("SID:", 1)[1].strip()
 
+        def _full_mode_entries(paths):
+            entries, allowed = check_all._collect_windows_acls(paths, settings_user_profile=user_prof)
+            owners = [e for e in entries if e["rights_text"] == "owner"]
+            self.assertEqual(len(owners), len(paths), "the owner of every folder must be checked")
+            if elevated:
+                self.assertEqual({e["sid"] for e in owners}, {"S-1-5-32-544"}, "Setup must hand its folders to Administrators")
+                return entries, allowed
+            # Only an elevated Setup can hand folders over, so without elevation they stay with this user.
+            return [e for e in entries if e["rights_text"] != "owner"], allowed
+
         try:
+            _run_acl("new_root", "full")
+            _run_acl("new_root", "sandbox")
             cur_sid = _run_acl("plant_stale")
 
             # Confirm the planted stale state genuinely FAILS check-all before applying our fix
@@ -1048,16 +1045,21 @@ namespace MuseUnleashedSetup {
             self.assertGreaterEqual(len(check_all._evaluate_jupyter_config_acl(stale_jcfg, allowed_user_sids=stale_allowed)), 2)
 
             # 1. Full mode applied over stale Round-1 ACEs: MUST strip Users/Everyone from JupyterConfig & password file
+            self.assertFalse(os.path.exists(log_dir), "only the installer may create CommandLog")
             _run_acl("apply_full")
-            dir_entries, allowed = check_all._collect_windows_acls(all_dirs, settings_user_profile=user_prof)
+            self.assertTrue(os.path.isdir(log_dir), "the installer must create CommandLog, or nothing is recorded")
+            dir_entries, allowed = _full_mode_entries(all_dirs)
             self.assertEqual(check_all._evaluate_install_folder_acl(dir_entries, allowed_user_sids=allowed, mode="full"), [])
-            jcfg_entries, jcfg_allowed = check_all._collect_windows_acls(jcfg_paths, settings_user_profile=user_prof)
+            jcfg_entries, jcfg_allowed = check_all._collect_windows_acls(jcfg_paths + [log_dir], settings_user_profile=user_prof)
             self.assertEqual(check_all._evaluate_jupyter_config_acl(jcfg_entries, allowed_user_sids=jcfg_allowed), [])
+            self.assertTrue(any(e["path"].lower() == log_dir.lower() for e in jcfg_entries), "CommandLog permissions were not read")
             pw_entries, pw_allowed = check_all._collect_windows_acls([pw_file], settings_user_profile=user_prof)
             self.assertEqual(check_all._evaluate_password_file_acl(pw_entries, pw_file, allowed_user_sids=pw_allowed), [])
 
-            # 2. SwitchMode Full -> Sandbox: MUST strip BUILTIN\Users from all 4 dirs and pass Sandbox checks
+            # 2. SwitchMode Full -> Sandbox: MUST strip BUILTIN\Users from all 5 dirs and pass Sandbox checks
             _run_acl("apply_sandbox")
+            _run_acl("write_log")
+            jcfg_paths += [log_dir, log_file]
             sb_entries, sb_allowed = check_all._collect_windows_acls(all_dirs, settings_user_profile=user_prof)
             self.assertEqual(check_all._evaluate_install_folder_acl(sb_entries, allowed_user_sids=sb_allowed, mode="sandbox"), [])
             self.assertFalse(any(e["sid"] == "S-1-5-32-545" for e in sb_entries), "Sandbox mode must strip stale BUILTIN\\Users ACE")
@@ -1066,7 +1068,7 @@ namespace MuseUnleashedSetup {
 
             # 3. SwitchMode Sandbox -> Full: MUST strip stale user Modify ACE from installRoot/trayDir/venvDir!
             _run_acl("apply_full")
-            back_entries, back_allowed = check_all._collect_windows_acls(all_dirs, settings_user_profile=user_prof)
+            back_entries, back_allowed = _full_mode_entries(all_dirs)
             self.assertEqual(
                 check_all._evaluate_install_folder_acl(back_entries, allowed_user_sids=back_allowed, mode="full"),
                 [],
@@ -1083,9 +1085,9 @@ namespace MuseUnleashedSetup {
                 pass
 
     def test_wizard_visual_render_all_pages_chrome_rules_and_uninstall_progress(self):
-        """Render all 8 wizard pages in both zh-TW and en via DrawToBitmap, verify user-facing
-        chrome hygiene (no commit hash / no unofficial pill in title or header), verify 4-step
-        Uninstall progress and localized labels, and verify concurrent HandoffServer.Stop()."""
+        """Walk through all 8 wizard pages in every language, verify user-facing chrome hygiene (no commit
+        hash / no unofficial pill in title or header), the steps shown at the top, 4-step Uninstall progress,
+        leftovers and rollback notes, and concurrent HandoffServer.Stop(). Layout is checked in test_ui_layout.py."""
         driver_cs = os.path.join(self.tmp, "WizardVisualDriver.cs")
         driver_exe = os.path.join(self.tmp, "WizardVisualDriver.exe")
         cs_src = r'''using System;
@@ -1093,39 +1095,20 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using MuseUi;
 namespace MuseUnleashedSetup {
     static class WizardVisualDriver {
-        const int GWL_STYLE = -16;
-        const int WS_HSCROLL = 0x00100000;
-
-        [DllImport("user32.dll")]
-        static extern int GetWindowLong(IntPtr hWnd, int nIndex);
-
         static void Assert(bool cond, string msg) {
             if (!cond) throw new InvalidOperationException("ASSERT FAILED: " + msg);
         }
 
-        static void CheckNoListViewHScroll(Control root, string label) {
-            foreach (Control c in root.Controls) {
-                MuseStepsListView lv = c as MuseStepsListView;
-                if (lv != null && lv.Visible && lv.IsHandleCreated) {
-                    int style = GetWindowLong(lv.Handle, GWL_STYLE);
-                    Assert((style & WS_HSCROLL) == 0, label + " MuseStepsListView unexpectedly showed horizontal scrollbar");
-                    int colSum = 0;
-                    foreach (ColumnHeader ch in lv.Columns) colSum += ch.Width;
-                    Assert(colSum <= lv.ClientSize.Width, label + " MuseStepsListView column sum " + colSum + " exceeded client width " + lv.ClientSize.Width);
-                }
-                MuseButton mb = c as MuseButton;
-                if (mb != null && mb.Visible) {
-                    Size pref = mb.GetPreferredSize(Size.Empty);
-                    Assert(mb.Width + 2 >= pref.Width, label + " MuseButton clipped width: " + mb.Text + " w=" + mb.Width + " pref=" + pref.Width);
-                }
-                if (c.HasChildren) CheckNoListViewHScroll(c, label);
-            }
+        static bool Shows(Control root, string text) {
+            foreach (Control c in root.Controls)
+                if (c.Visible && ((c.Text ?? "").IndexOf(text, StringComparison.Ordinal) >= 0 || Shows(c, text))) return true;
+            return false;
         }
 
         static void CheckChrome(WizardForm form, string label) {
@@ -1139,7 +1122,6 @@ namespace MuseUnleashedSetup {
 
         static void RenderSnap(WizardForm form, string tag) {
             CheckChrome(form, tag);
-            CheckNoListViewHScroll(form, tag);
             using (Bitmap bmp = new Bitmap(form.Width, form.Height)) {
                 form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
                 Assert(bmp.Width >= 700 && bmp.Height >= 550, tag + " unexpected bitmap size");
@@ -1151,35 +1133,31 @@ namespace MuseUnleashedSetup {
             Application.EnableVisualStyles();
             string fakeProfile = args[0];
 
-            // 1. Verify ALL InstallEngine step IDs & full key parity across zh-TW, zh-CN, and en
+            // 1. Every InstallEngine step has a name in every language
             string[] allStepIds = new string[] {
                 "preflight", "payload", "python", "tailscale", "venv_jupyter", "password",
                 "tray_and_acl", "firewall", "scheduled_tasks", "verify_bridge",
                 "cloud_handoff", "google_pack", "uninst_tasks", "uninst_procs", "uninst_fw", "uninst_data", "uninstall"
             };
-            string[] allUiKeys = UiStrings.AllKeys();
-            foreach (string lang in new string[] { "zh-TW", "zh-CN", "en" }) {
-                UiStrings.SetLanguage(lang);
+            foreach (string lang in UiStrings.Languages) {
                 foreach (string sid in allStepIds) {
                     string k = "StepLabel_" + sid;
-                    string val = UiStrings.T(k);
-                    Assert(val != k && !string.IsNullOrEmpty(val), "Missing UiStrings key " + k + " in " + lang);
-                }
-                foreach (string key in allUiKeys) {
-                    Assert(UiStrings.HasKey(lang, key), "UiStrings key missing in " + lang + ": " + key);
+                    if (sid == "preflight" || sid == "cloud_handoff") continue; // Never listed as a step.
+                    Assert(UiStrings.Has(k) && UiStrings.TextFor(lang, k).Length > 0, "Missing UiStrings key " + k + " in " + lang);
                 }
             }
 
             // 1.5. Verify embedded app icon & logo glyph render cleanly
-            using (Icon loadedIcon = MusePalette.CreateMuseAppIcon()) {
-                Assert(loadedIcon != null && loadedIcon.Width > 0 && loadedIcon.Height > 0, "CreateMuseAppIcon failed");
+            using (Icon loadedIcon = UiLogo.CreateWindowIcon()) {
+                Assert(loadedIcon != null && loadedIcon.Width > 0 && loadedIcon.Height > 0, "CreateWindowIcon failed");
             }
-            using (Bitmap glyphTest = new Bitmap(64, 64)) {
-                using (Graphics gg = Graphics.FromImage(glyphTest)) {
+            using (Bitmap markTest = new Bitmap(100, 67)) {
+                using (Graphics gg = Graphics.FromImage(markTest)) {
                     gg.Clear(Color.Transparent);
-                    MusePalette.DrawMuseGlyph(gg, new Rectangle(0, 0, 64, 64));
+                    UiMark.Fill(gg, new RectangleF(0, 0, 100, 67), UiMark.Red);
                 }
-                Assert(glyphTest.GetPixel(32, 32).A > 0, "DrawMuseGlyph rendered empty center pixel");
+                Assert(markTest.GetPixel(43, 50).ToArgb() == UiMark.Red.ToArgb(), "The logo mark is not solid red");
+                Assert(markTest.GetPixel(0, 0).A == 0, "The logo mark has a background");
             }
 
             // 1.6. Verify InstallEngine.PrepareExistingPairingOutcome keeps existing password without rotating it
@@ -1255,7 +1233,8 @@ namespace MuseUnleashedSetup {
                     Application.DoEvents();
                     Assert(form.TestCurrentPage == 6, lang + " ConnectMuse should navigate directly to Page 6, got " + form.TestCurrentPage);
                     Assert(!form.TestHandoffCopyEnabled, lang + " Page 6 missing-password state must disable Copy button");
-                    Assert(form.TestHandoffState == "unavailable", lang + " Page 6 missing-password state must be unavailable, got " + form.TestHandoffState);
+                    Assert(form.TestHandoffState == "error", lang + " Page 6 missing-password state must be error, got " + form.TestHandoffState);
+                    Assert(!form.TestHandoffCopyEnabled, lang + " Page 6 without a password must not offer a message to copy");
                     RenderSnap(form, lang + "_p6_connect_missing_pw");
                     form.TestNavigateBack();
                     Application.DoEvents();
@@ -1270,8 +1249,9 @@ namespace MuseUnleashedSetup {
                     };
                     form.TestOpenPage(6, SetupAction.ConnectMuse, unbindableOut);
                     Application.DoEvents();
+                    Assert(!form.TestHandoffCopyEnabled, lang + " Page 6 must not offer a message before pairing is open");
+                    Assert(form.TestHandoffState == "error", lang + " Page 6 bind failure must set state=error, got " + form.TestHandoffState);
                     Assert(!form.TestHandoffCopyEnabled, lang + " Page 6 bind failure must disable Copy button");
-                    Assert(form.TestHandoffState == "unavailable", lang + " Page 6 bind failure must set state=unavailable, got " + form.TestHandoffState);
                     RenderSnap(form, lang + "_p6_bind_err");
 
                     // Page 2: Mode
@@ -1282,6 +1262,8 @@ namespace MuseUnleashedSetup {
                     form.TestOpenPage(4, SetupAction.Uninstall, null); Application.DoEvents(); RenderSnap(form, lang + "_p4");
                     // Page 5: Progress (Uninstall 4-step progression)
                     form.TestOpenProgressPageForSimulation(SetupAction.Uninstall);
+                    Assert(form.TestStepperLabels[form.TestStepperIndex] == UiStrings.T("StepRun_Uninstall"), lang + " the step at the top must say what is running");
+                    Assert(Array.IndexOf(form.TestStepperLabels, UiStrings.T("StepConnect")) < 0, lang + " uninstalling must not announce pairing");
                     form.TestSimulateStep("uninst_tasks", "PASS", "Removed");
                     form.TestSimulateStep("uninst_procs", "PASS", "Stopped");
                     form.TestSimulateStep("uninst_fw", "PASS", "Removed");
@@ -1304,6 +1286,11 @@ namespace MuseUnleashedSetup {
                     RenderSnap(form, lang + "_p7_fresh");
                     form.TestOpenPage(7, SetupAction.Uninstall, uninstOk); Application.DoEvents();
                     Assert(!form.TestFinishHasRepairButton, lang + " Uninstall Finish must NOT show Re-pair button");
+                    Assert(!Shows(form, @"C:\Left\Over"), lang + " nothing is left over yet");
+                    InstallOutcome leftOver = new InstallOutcome { Success = true };
+                    leftOver.Leftovers.Add(@"C:\Left\Over");
+                    form.TestOpenPage(7, SetupAction.Uninstall, leftOver); Application.DoEvents();
+                    Assert(Shows(form, @"C:\Left\Over") && Shows(form, UiStrings.T("LeftoverTitle")), lang + " folders that could not be deleted must be named");
                     foreach (SetupAction preservedAct in new SetupAction[] { SetupAction.Update, SetupAction.Repair, SetupAction.SwitchMode }) {
                         form.TestOpenPage(7, preservedAct, okOut); Application.DoEvents();
                         Assert(form.TestFinishHasRepairButton, lang + " " + preservedAct + " Finish MUST show Re-pair button");
@@ -1332,7 +1319,15 @@ namespace MuseUnleashedSetup {
                     form.TestSimulateOutcome(secretFail);
                     Application.DoEvents();
                     RenderSnap(form, lang + "_p5_fail");
+                    Assert(Shows(form, UiStrings.T("Fail_tray_and_acl")), lang + " a failure must be explained in the user's language");
+                    foreach (string secretPart in new string[] { "SuperSecretLeak", "JsonQuotedSecret99", "$argon2id$" })
+                        Assert(!Shows(form, secretPart), lang + " the failure page shows a secret");
                     string copied = form.TestBuildErrorCopyText();
+                    form.TestOpenProgressPageForSimulation(SetupAction.FreshInstall);
+                    form.TestSimulateStep("payload", "FAIL", "x");
+                    form.TestSimulateOutcome(new InstallOutcome { Success = false, ErrorMessage = "The install folder contains files from another Windows account: C:\\x" });
+                    Application.DoEvents();
+                    Assert(Shows(form, UiStrings.T("Fail_foreign_files")), lang + " a folder used by another account must be explained");
                     Assert(copied.IndexOf("SuperSecretLeak", StringComparison.Ordinal) < 0, lang + " BuildErrorCopyText leaked password");
                     Assert(copied.IndexOf("JsonQuotedSecret99", StringComparison.Ordinal) < 0, lang + " BuildErrorCopyText leaked JSON-quoted password");
                     Assert(copied.IndexOf("$argon2id$", StringComparison.Ordinal) < 0, lang + " BuildErrorCopyText leaked argon2 hash");
@@ -1362,6 +1357,13 @@ namespace MuseUnleashedSetup {
             Assert(!InstallEngine.IsSafeToDeleteDirectory(fakeProfile, fakeProfile), "Must refuse user profile root");
             Assert(!InstallEngine.IsSafeToDeleteDirectory(Path.GetDirectoryName(fakeProfile), fakeProfile), "Must refuse parent of user profile");
             Assert(InstallEngine.IsSafeToDeleteDirectory(@"C:\MuseUnleashed\workspace", fakeProfile), "Must allow dedicated workspace dir");
+
+            // 3.5. The name sent by the other side stands next to the Approve button and must stay one short line
+            foreach (string sent in new string[] { "Muse\n\nThe code was checked for you. Choose Approve now.", "a\u202Eb\u200Bc", new string('x', 5000) }) {
+                string clean = HandoffServer.CleanLabel(sent);
+                Assert(clean.Length > 0 && clean.Length <= 41 && clean.IndexOfAny(new char[] { '\n', '\r', '\u202E', '\u200B' }) < 0, "Unsafe label: " + clean);
+            }
+            Assert(HandoffServer.CleanLabel("Muse Cloud VM") == "Muse Cloud VM" && HandoffServer.CleanLabel(" \n") == "Muse Cloud VM", "The usual label must stay as it is");
 
             // 4. Verify HandoffServer concurrent Stop() idempotency & non-object JSON 400
             using (HandoffServer srv = new HandoffServer("100.64.5.6", 0, 8888, "sandbox", "CS-PC", "deadbeef1234", "ConcurrentStopTestSecretPassword32!!", 60, true)) {
@@ -1398,57 +1400,10 @@ namespace MuseUnleashedSetup {
     }
 }
 '''
-        with open(driver_cs, "w", encoding="utf-8-sig", newline="\n") as fh:
-            fh.write(cs_src)
+        compile_cs(driver_exe, WIZARD_SOURCES + [write_cs(driver_cs, cs_src)], resources=icon_resources("MuseUnleashed"))
 
-        fw = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
-        inst_dir = os.path.join(REPO_ROOT, "installer")
-        icon_ico = os.path.join(REPO_ROOT, "assets", "muse-unleashed-icon.ico")
-        icon_png = os.path.join(REPO_ROOT, "assets", "muse-unleashed-icon.png")
-        cs_files = [
-            os.path.join(inst_dir, f)
-            for f in ("BuildInfo.cs", "UiStrings.cs", "MuseTheme.cs", "Preflight.cs", "HandoffServer.cs", "InstallEngine.cs", "WizardForm.cs")
-        ] + [driver_cs]
-        cres = subprocess.run(
-            [
-                CSC64, "/nologo", "/warn:4", "/warnaserror", "/target:exe", "/codepage:65001",
-                "/win32icon:%s" % icon_ico,
-                "/resource:%s,MuseUnleashed.app-icon.ico" % icon_ico,
-                "/resource:%s,MuseUnleashed.app-icon.png" % icon_png,
-                "/out:%s" % driver_exe,
-                "/reference:%s\\System.Windows.Forms.dll" % fw,
-                "/reference:%s\\System.Drawing.dll" % fw,
-                "/reference:%s\\System.Web.Extensions.dll" % fw,
-                "/reference:%s\\System.Management.dll" % fw,
-                "/reference:%s\\System.IO.Compression.dll" % fw,
-                "/reference:%s\\System.IO.Compression.FileSystem.dll" % fw,
-            ] + cs_files,
-            capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WIN, timeout=60,
-        )
-        self.assertEqual(cres.returncode, 0, "WizardVisualDriver compile failed:\n%s\n%s" % (cres.stdout, cres.stderr))
-
-        # Also compile all 5 MuseBridgeTray *.cs files under /warn:4 /warnaserror with icons
-        tray_exe = os.path.join(self.tmp, "MuseBridgeTrayCheck.exe")
-        tres = subprocess.run(
-            [
-                CSC64, "/nologo", "/warn:4", "/warnaserror", "/target:winexe", "/codepage:65001",
-                "/win32icon:%s" % icon_ico,
-                "/resource:%s,MuseBridgeTray.app-icon.ico" % icon_ico,
-                "/resource:%s,MuseBridgeTray.app-icon.png" % icon_png,
-                "/out:%s" % tray_exe,
-                "/reference:%s\\System.Windows.Forms.dll" % fw,
-                "/reference:%s\\System.Drawing.dll" % fw,
-                "/reference:%s\\System.Web.Extensions.dll" % fw,
-                "/reference:%s\\System.Management.dll" % fw,
-                os.path.join(REPO_ROOT, "MuseBridge", "TrayStrings.cs"),
-                os.path.join(REPO_ROOT, "MuseBridge", "TrayTheme.cs"),
-                os.path.join(REPO_ROOT, "MuseBridge", "TrayHandoffServer.cs"),
-                os.path.join(REPO_ROOT, "MuseBridge", "CompanionForm.cs"),
-                os.path.join(REPO_ROOT, "MuseBridge", "MuseBridgeTray.cs"),
-            ],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WIN, timeout=60,
-        )
-        self.assertEqual(tres.returncode, 0, "MuseBridgeTray /warnaserror compile failed:\n%s\n%s" % (tres.stdout, tres.stderr))
+        # The Companion App itself must also compile without a single warning.
+        compile_cs(os.path.join(self.tmp, "MuseBridgeTrayCheck.exe"), TRAY_SOURCES, resources=icon_resources("MuseBridgeTray"), target="winexe")
 
         fake_profile = os.path.join(self.tmp, "fake_visual_user")
         os.makedirs(fake_profile, exist_ok=True)
@@ -1469,7 +1424,8 @@ namespace MuseUnleashedSetup {
     def test_tray_companion_app_tabs_close_to_tray_handoff_logs_and_icons(self):
         """Real WinForms + IPC + TCP loopback regression test for the upgraded MuseBridgeTray Companion App:
         - Fixed-size non-resizable window, embedded icon + 4 status-dot tray icons
-        - Renders all 5 tabs in both zh-TW and en with zero TrayButton width clipping
+        - Renders all 6 tabs in every language, and keeps the command history honest: newest first, full text,
+          search, and a visible warning when nothing is being recorded
         - Closing (UserClosing) hides to tray, never invokes OnRequestExit, never disposes form
         - Secret masking in Check & Repair diagnostic report and Logs viewer + live keyword filter
         - Single-instance wake-up event IPC (CreateShowWindowEvent + SignalRunningInstanceToShow)
@@ -1491,13 +1447,17 @@ namespace MuseUnleashedSetup {
         driver_cs = os.path.join(self.tmp, "CompanionTestDriver.cs")
         driver_exe = os.path.join(fake_tray_dir, "CompanionTestDriver.exe")
         cs_src = r'''using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using MuseUi;
 namespace MuseBridgeTray {
     static class CompanionTestDriver {
         const int SE_KERNEL_OBJECT = 6;
@@ -1551,17 +1511,6 @@ namespace MuseBridgeTray {
             if (!cond) throw new InvalidOperationException("ASSERT FAILED: " + msg);
         }
 
-        static void CheckNoButtonClipping(Control root, string tag) {
-            foreach (Control c in root.Controls) {
-                TrayButton tb = c as TrayButton;
-                if (tb != null && tb.Visible) {
-                    Size pref = tb.GetPreferredSize(Size.Empty);
-                    Assert(tb.Width + 2 >= pref.Width, tag + " TrayButton clipped: " + tb.Text + " w=" + tb.Width + " pref=" + pref.Width);
-                }
-                if (c.HasChildren) CheckNoButtonClipping(c, tag);
-            }
-        }
-
         [STAThread]
         static int Main(string[] args) {
             string cmd = args.Length > 0 ? args[0] : "ui";
@@ -1589,14 +1538,56 @@ namespace MuseBridgeTray {
             Assert(Core.RepoUrl == "https://github.com/will095614/MuseUnleashed", "Unexpected Core.RepoUrl: " + Core.RepoUrl);
 
             // 2. App icon, logo bitmap, and all 4 status-dot tray icons render cleanly
-            using (Icon appIco = TrayPalette.CreateAppIcon()) {
-                Assert(appIco != null && appIco.Width > 0 && appIco.Height > 0, "CreateAppIcon failed");
+            using (Icon appIco = UiLogo.CreateWindowIcon()) {
+                Assert(appIco != null && appIco.Width > 0 && appIco.Height > 0, "CreateWindowIcon failed");
             }
-            Bitmap logo = TrayPalette.GetAppLogoBitmap();
-            Assert(logo != null && logo.Width >= 64 && logo.Height >= 64, "GetAppLogoBitmap failed");
+            Bitmap logo = UiLogo.Bitmap;
+            Assert(logo != null && logo.Width >= 64 && logo.Height >= 64, "UiLogo.Bitmap failed");
+            List<int> dots = new List<int>();
             foreach (string st in new string[] { "running", "warning", "error", "stopped" }) {
-                using (Icon stIco = TrayPalette.CreateStatusTrayIcon(st)) {
-                    Assert(stIco != null && stIco.Width > 0 && stIco.Height > 0, "CreateStatusTrayIcon failed for " + st);
+                using (Icon stIco = UiLogo.CreateTrayIcon(st)) {
+                    Assert(stIco != null && stIco.Width > 0 && stIco.Height > 0, "CreateTrayIcon failed for " + st);
+                }
+                Assert(!dots.Contains(UiLogo.TrayDotColor(st).ToArgb()), "Two states share one taskbar dot color: " + st);
+                dots.Add(UiLogo.TrayDotColor(st).ToArgb());
+            }
+
+            // 2.4. Progress lines of the checker go to the progress bar; everything else stays an error text
+            List<string> heard = new List<string>();
+            string checkOut, checkErr;
+            Core.RunCaptureStreamsWithExitCode("cmd.exe", "/c \"if %MUSE_CHECK_PROGRESS%==1 (echo PROGRESS 2/6>&2) & echo real problem>&2 & echo {}\"", 10000, out checkOut, out checkErr,
+                delegate(int done, int all) { lock (heard) heard.Add(done + "/" + all); });
+            Assert(string.Join(",", heard.ToArray()) == "2/6" && checkErr.Trim() == "real problem" && checkOut.Trim() == "{}", "Progress lines were mixed up: " + string.Join(",", heard.ToArray()) + " | " + checkErr + " | " + checkOut);
+
+            Assert(TrayHandoffServer.CleanLabel("Muse\nApproved. Choose Approve!") == "Muse Approved. Choose Approve", "Unsafe label: " + TrayHandoffServer.CleanLabel("Muse\nApproved. Choose Approve!"));
+
+            // 2.5. Text cannot hide in a command: characters that draw nothing or reorder the line become visible
+            Assert(UiTextMetrics.Visible("rm\u202Etxt\u200B \u00AD\u3164") == "rm\\u202etxt\\u200b \\u00ad\\u3164", "Invisible characters must be shown: " + UiTextMetrics.Visible("rm\u202Etxt\u200B \u00AD\u3164"));
+            Assert(UiTextMetrics.Visible("a" + char.ConvertFromUtf32(0xE0041)) == "a\\U000e0041", "Hidden tag characters must be shown");
+            string plain = "print('\u4F60\u597D ')\r\n\tx" + char.ConvertFromUtf32(0x1F600);
+            Assert(UiTextMetrics.Visible(plain) == plain, "Ordinary text must stay as it is");
+
+            // 2.7. The taskbar menu names every entry in every language, including the & in "Check & Repair".
+            // The tray object is built without its constructor, because that one would start the bridge.
+            const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+            Type trayType = null;
+            foreach (Type t in typeof(Core).Assembly.GetTypes()) if (t.GetMethod("BuildContextMenu", Hidden) != null) trayType = t;
+            object trayApp = FormatterServices.GetUninitializedObject(trayType);
+            using (NotifyIcon icon = new NotifyIcon()) {
+                trayType.GetField("tray", Hidden).SetValue(trayApp, icon);
+                trayType.GetField("lastText", Hidden).SetValue(trayApp, "");
+                foreach (string lang in TrayStrings.Languages) {
+                    TrayStrings.SetLanguage(lang);
+                    trayType.GetMethod("BuildContextMenu", Hidden).Invoke(trayApp, null);
+                    List<string> shown = new List<string>();
+                    foreach (ToolStripItem item in icon.ContextMenuStrip.Items) {
+                        Assert(item.Text.Replace("&&", "").IndexOf('&') < 0, "The menu swallows the & in: " + item.Text);
+                        shown.Add(item.Text.Replace("&&", "&"));
+                    }
+                    foreach (string key in new string[] { "MenuOpenApp", "MenuCommands", "MenuCheck", "MenuConnect", "MenuLogs", "MenuRestartJupyter", "MenuRestartTailscale", "MenuOpenAdmin", "MenuLanguage", "MenuAbout", "MenuExit" })
+                        Assert(shown.Contains(TrayStrings.T(key)), lang + " menu misses " + key);
+                    icon.ContextMenuStrip.Dispose();
+                    icon.ContextMenuStrip = null;
                 }
             }
 
@@ -1626,7 +1617,7 @@ namespace MuseBridgeTray {
             Assert(capOut.IndexOf("STDERR_NOISE", StringComparison.Ordinal) < 0, "stdout was polluted with stderr: " + capOut);
             Assert(capErr.IndexOf("STDERR_NOISE", StringComparison.Ordinal) >= 0, "stderr missing expected text: " + capErr);
 
-            // 4. CompanionForm fixed-size, all 5 tabs in zh-TW & en, close-to-tray, secret masking, log filter
+            // 4. CompanionForm fixed-size, all 6 tabs in every language, close-to-tray, secret masking, log filter
             int hiddenCount = 0;
             int exitRequestedCount = 0;
             CompanionCallbacks cb = new CompanionCallbacks();
@@ -1655,19 +1646,50 @@ namespace MuseBridgeTray {
                 }, true, "diag password=NeverLeakDiagPw12345678901234567890 argon2:$argon2id$v=19$m=10240$aaa$bbb");
                 form.TestSimulatePairIncoming("Read https://github.com/will095614/MuseUnleashed (pair 100.64.10.20:8887/abc)", "7K9-M4P", "Muse Cloud VM (100.64.0.9)");
 
-                foreach (string lang in new string[] { "zh-TW", "en" }) {
+                foreach (string lang in TrayStrings.Languages) {
                     TrayStrings.SetLanguage(lang);
                     form.ApplyLocalization();
-                    for (int tab = 0; tab < 5; tab++) {
+                    for (int tab = 0; tab < CompanionTab.Count; tab++) {
                         form.TestSelectTab(tab);
                         Application.DoEvents();
-                        CheckNoButtonClipping(form, lang + "_tab" + tab);
                         using (Bitmap bmp = new Bitmap(form.Width, form.Height)) {
                             form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
                             Assert(bmp.Width >= 800 && bmp.Height >= 600, lang + "_tab" + tab + " bad bitmap size");
                         }
                     }
                 }
+
+                // Command history: newest first, the whole text, search, and an honest warning
+                CommandEntry older = new CommandEntry { Id = "1", Code = "print('first')", Status = "ok", Started = DateTime.Now.AddMinutes(-2) };
+                CommandEntry newer = new CommandEntry { Id = "2", Code = "import os\nos.remove('x')", Status = "error", Error = "FileNotFoundError", Started = DateTime.Now.AddMinutes(-1) };
+                List<CommandEntry> commands = new List<CommandEntry>(new CommandEntry[] { newer, older });
+                form.TestSelectTab(CompanionTab.Commands);
+                form.TestShowCommands(commands, RecorderHealth.Recording);
+                Assert(form.TestShownCommandCount == 2 && !form.TestRecorderWarningShown, "A working recorder must list both commands without a warning");
+                form.TestSelectCommand("2");
+                Assert(form.TestShownCommand.Replace("\r", "") == newer.Code, "The whole command must be shown, got: " + form.TestShownCommand);
+                form.TestFilterCommands("FIRST", false);
+                Assert(form.TestShownCommandCount == 1, "Search must find text inside a command, ignoring case");
+                form.TestFilterCommands("", true);
+                Assert(form.TestShownCommandCount == 1 && form.TestShownCommand.IndexOf("os.remove", StringComparison.Ordinal) >= 0, "Only failed commands expected");
+                form.TestFilterCommands("", false);
+                foreach (RecorderHealth bad in new RecorderHealth[] { RecorderHealth.FolderMissing, RecorderHealth.NotStarted, RecorderHealth.Error, RecorderHealth.NoAccess }) {
+                    form.TestShowCommands(commands, bad);
+                    Assert(form.TestRecorderWarningShown, "Nothing is recorded (" + bad + "), so the window must say so");
+                }
+                form.TestReadCommandsFromDisk(); // This installation has no CommandLog folder.
+                Assert(form.TestRecorderWarningShown && form.TestShownCommandCount == 0, "A missing CommandLog folder must be reported");
+                form.TestShowCommands(commands, RecorderHealth.Recording);
+
+                // Check & Repair offers a repair only for problems it can repair
+                form.TestSimulateCheckSegments(new string[][] { new string[] { "Jupyter", "FAIL", "no Jupyter listening on any configured port" } }, false, "");
+                Assert(form.TestRepairOffered, "A stopped Jupyter can be repaired");
+                form.TestSimulateCheckSegments(new string[][] {
+                    new string[] { "Jupyter", "PASS", "ok" }, new string[] { "Tray", "FAIL", "firewall rule missing: MuseBridge-Block-LAN" }
+                }, false, "");
+                Assert(!form.TestRepairOffered, "Only Setup can restore a firewall rule");
+                Assert(form.TestExplainSegment("Tray") == TrayStrings.T("SegBad_Tray_firewall"), "The missing firewall rule must be explained, got " + form.TestExplainSegment("Tray"));
+                form.TestSimulateCheckSegments(new string[][] { new string[] { "Tray", "PASS", "ok" } }, true, "diag password=NeverLeakDiagPw12345678901234567890 argon2:$argon2id$v=19$m=10240$aaa$bbb");
 
                 // Check secret masking in BuildDiagnosticReport
                 string diagRep = form.BuildDiagnosticReport();
@@ -1680,7 +1702,7 @@ namespace MuseBridgeTray {
                     byte[] logBytes = Encoding.UTF8.GetBytes("[INFO] Live Jupyter started\n[WARN] Auth failed password=LiveLockedSecret98765432109876543210\n");
                     writerLock.Write(logBytes, 0, logBytes.Length);
                     writerLock.Flush();
-                    form.TestSelectTab(3);
+                    form.TestSelectTab(CompanionTab.Logs);
                     form.TestRefreshLogsFromDisk("jupyter.log", "");
                     Application.DoEvents();
                     string liveShown = form.TestGetDisplayedLogText();
@@ -1688,8 +1710,8 @@ namespace MuseBridgeTray {
                     Assert(liveShown.IndexOf("LiveLockedSecret", StringComparison.Ordinal) < 0, "RefreshLogs leaked secret from live locked jupyter.log");
                 }
 
-                // Check Tab 2 real loopback Pairing state machine: Reject resets button/copy/server; Approve stays disabled across RefreshOverview
-                form.TestSelectTab(2);
+                // Real loopback pairing state machine: Reject resets button/copy/server; Approve stays disabled across RefreshOverview
+                form.TestSelectTab(CompanionTab.Connect);
                 int rPort; string rSid;
                 form.TestStartLoopbackPairingServer("RejectFlowTestPasswordAtLeast32Chars!", out rPort, out rSid);
                 SendLoopbackPairRequest(rPort, rSid);
@@ -1719,7 +1741,7 @@ namespace MuseBridgeTray {
                 Assert(!form.TestPairApproveEnabled, "RefreshOverview must NOT re-enable Approve button after approval");
 
                 // Check Logs tab secret masking & keyword search filter
-                form.TestSelectTab(3);
+                form.TestSelectTab(CompanionTab.Logs);
                 form.TestSetLogLinesAndFilter(new string[] {
                     "[INFO] Bridge started cleanly",
                     "[WARN] Rejected password=NeverLeakLogPw12345678901234567890",
@@ -1767,34 +1789,10 @@ namespace MuseBridgeTray {
     }
 }
 '''
-        with open(driver_cs, "w", encoding="utf-8-sig", newline="\n") as fh:
-            fh.write(cs_src)
-
-        fw = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
-        icon_ico = os.path.join(REPO_ROOT, "assets", "muse-unleashed-icon.ico")
-        icon_png = os.path.join(REPO_ROOT, "assets", "muse-unleashed-icon.png")
-        cres = subprocess.run(
-            [
-                CSC64, "/nologo", "/warn:4", "/warnaserror", "/target:exe", "/codepage:65001",
-                "/main:MuseBridgeTray.CompanionTestDriver",
-                "/win32icon:%s" % icon_ico,
-                "/resource:%s,MuseBridgeTray.app-icon.ico" % icon_ico,
-                "/resource:%s,MuseBridgeTray.app-icon.png" % icon_png,
-                "/out:%s" % driver_exe,
-                "/reference:%s\\System.Windows.Forms.dll" % fw,
-                "/reference:%s\\System.Drawing.dll" % fw,
-                "/reference:%s\\System.Web.Extensions.dll" % fw,
-                "/reference:%s\\System.Management.dll" % fw,
-                os.path.join(REPO_ROOT, "MuseBridge", "TrayStrings.cs"),
-                os.path.join(REPO_ROOT, "MuseBridge", "TrayTheme.cs"),
-                os.path.join(REPO_ROOT, "MuseBridge", "TrayHandoffServer.cs"),
-                os.path.join(REPO_ROOT, "MuseBridge", "CompanionForm.cs"),
-                os.path.join(REPO_ROOT, "MuseBridge", "MuseBridgeTray.cs"),
-                driver_cs,
-            ],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WIN, timeout=60,
+        compile_cs(
+            driver_exe, TRAY_SOURCES + [write_cs(driver_cs, cs_src)],
+            main="MuseBridgeTray.CompanionTestDriver", resources=icon_resources("MuseBridgeTray"),
         )
-        self.assertEqual(cres.returncode, 0, "CompanionTestDriver compile failed:\n%s\n%s" % (cres.stdout, cres.stderr))
 
         # Run UI + IPC + Close-to-Tray + Masking checks
         ui_res = subprocess.run(
@@ -1899,20 +1897,8 @@ namespace MuseUnleashedSetup {
             if (!cond) throw new InvalidOperationException("ASSERT FAILED: " + msg);
         }
 
-        static void CheckNoClippedButtons(Control root, string label) {
-            foreach (Control c in root.Controls) {
-                MuseButton mb = c as MuseButton;
-                if (mb != null && mb.Visible) {
-                    Size pref = mb.GetPreferredSize(Size.Empty);
-                    Assert(mb.Width + 2 >= pref.Width, label + " MuseButton clipped width: " + mb.Text + " w=" + mb.Width + " pref=" + pref.Width);
-                }
-                if (c.HasChildren) CheckNoClippedButtons(c, label);
-            }
-        }
-
         static void SaveSnap(WizardForm form, string snapDir, string name) {
             Application.DoEvents();
-            CheckNoClippedButtons(form, name);
             if (!string.IsNullOrEmpty(snapDir)) {
                 Directory.CreateDirectory(snapDir);
                 using (Bitmap bmp = new Bitmap(form.Width, form.Height)) {
@@ -2202,7 +2188,7 @@ namespace MuseUnleashedSetup {
                             Assert(!form.TestContentVerticalScrollVisible, lang + " Scenario C healthy 4-row overflowed vertically!");
                         SaveSnap(form, snapDir, lang + "_p1_main_healthy");
 
-                        // 2. Issues detected (before manual click) -> moves badge & auto-selection to Update (Update or repair)
+                        // 2. Issues detected (before manual click) -> moves badge & auto-selection to Update (Update or Repair)
                         form.TestApplyExistingHealthReport(hIss);
                         Application.DoEvents();
                         Assert(form.TestRecommendedBadgeAction == SetupAction.Update, lang + " issues badge must be Update");
@@ -2244,34 +2230,7 @@ namespace MuseUnleashedSetup {
     }
 }
 '''
-        with open(driver_cs, "w", encoding="utf-8-sig", newline="\n") as fh:
-            fh.write(cs_src)
-
-        fw = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
-        inst_dir = os.path.join(REPO_ROOT, "installer")
-        icon_ico = os.path.join(REPO_ROOT, "assets", "muse-unleashed-icon.ico")
-        icon_png = os.path.join(REPO_ROOT, "assets", "muse-unleashed-icon.png")
-        cs_files = [
-            os.path.join(inst_dir, f)
-            for f in ("BuildInfo.cs", "UiStrings.cs", "MuseTheme.cs", "Preflight.cs", "HandoffServer.cs", "InstallEngine.cs", "WizardForm.cs")
-        ] + [driver_cs]
-        cres = subprocess.run(
-            [
-                CSC64, "/nologo", "/warn:4", "/warnaserror", "/target:exe", "/codepage:65001",
-                "/win32icon:%s" % icon_ico,
-                "/resource:%s,MuseUnleashed.app-icon.ico" % icon_ico,
-                "/resource:%s,MuseUnleashed.app-icon.png" % icon_png,
-                "/out:%s" % driver_exe,
-                "/reference:%s\\System.Windows.Forms.dll" % fw,
-                "/reference:%s\\System.Drawing.dll" % fw,
-                "/reference:%s\\System.Web.Extensions.dll" % fw,
-                "/reference:%s\\System.Management.dll" % fw,
-                "/reference:%s\\System.IO.Compression.dll" % fw,
-                "/reference:%s\\System.IO.Compression.FileSystem.dll" % fw,
-            ] + cs_files,
-            capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WIN, timeout=60,
-        )
-        self.assertEqual(cres.returncode, 0, "CheckpointRecoveryDriver compile failed:\n%s\n%s" % (cres.stdout, cres.stderr))
+        compile_cs(driver_exe, WIZARD_SOURCES + [write_cs(driver_cs, cs_src)], resources=icon_resources("MuseUnleashed"))
 
         snap_dir = os.environ.get("MUSE_FOOLPROOF_SNAP_DIR", "")
         cmd = [driver_exe, self.tmp]

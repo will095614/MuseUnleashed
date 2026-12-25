@@ -43,6 +43,10 @@ namespace MuseUnleashedSetup
         Thread acceptThread;
         int stoppedFlag = 0;
         bool IsStopped { get { return Interlocked.CompareExchange(ref stoppedFlag, 0, 0) != 0; } }
+        // One rule name is shared by all sessions, so an old session's cleanup must finish before a new one adds its rule.
+        static readonly object firewallGate = new object();
+
+        public DateTime ExpiresUtc { get { return expiresUtc; } }
 
         public event Action<string, string> IncomingRequest;
         public event Action CompletedOnce;
@@ -218,15 +222,19 @@ namespace MuseUnleashedSetup
 
         public static void RemoveTempFirewallRule()
         {
-            RunHiddenPs("Remove-NetFirewallRule -DisplayName '" + TempFwRuleName + "' -ErrorAction SilentlyContinue");
+            lock (firewallGate)
+                RunHiddenPs("Remove-NetFirewallRule -DisplayName '" + TempFwRuleName + "' -ErrorAction SilentlyContinue");
         }
 
         static void AddTempFirewallRule(int port)
         {
-            RemoveTempFirewallRule();
-            RunHiddenPs("New-NetFirewallRule -DisplayName '" + TempFwRuleName +
-                "' -Direction Inbound -LocalPort " + port +
-                " -Protocol TCP -RemoteAddress '100.64.0.0/10' -Action Allow -Profile Any | Out-Null");
+            lock (firewallGate)
+            {
+                RemoveTempFirewallRule();
+                RunHiddenPs("New-NetFirewallRule -DisplayName '" + TempFwRuleName +
+                    "' -Direction Inbound -LocalPort " + port +
+                    " -Protocol TCP -RemoteAddress '100.64.0.0/10' -Action Allow -Profile Any | Out-Null");
+            }
         }
 
         void AcceptLoop()
@@ -312,7 +320,7 @@ namespace MuseUnleashedSetup
                             Dictionary<string, object> resp = HandlePairRequest(cNonce, museLabel, out code, out issuedCode);
                             WriteHttpJson(ns, code, ser.Serialize(resp));
                             if (code == 200 && IncomingRequest != null)
-                                IncomingRequest(issuedCode, museLabel + " (" + peerIp + ")");
+                                IncomingRequest(issuedCode, CleanLabel(museLabel) + " (" + peerIp + ")");
                         }
                         else if (action == "poll")
                         {
@@ -350,6 +358,20 @@ namespace MuseUnleashedSetup
                 }
                 catch { }
             }
+        }
+
+        // The other side chooses this text, and it is shown next to the Approve button. Keep it one short,
+        // plain line, so it cannot pretend to be a message from this program.
+        internal static string CleanLabel(string label)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (char c in label ?? "")
+            {
+                if (sb.Length == 40) { sb.Append('\u2026'); break; }
+                sb.Append(char.IsLetterOrDigit(c) || c == '-' || c == '_' || c == '.' ? c : ' ');
+            }
+            string s = sb.ToString().Trim();
+            return s.Length > 0 ? s : "Muse Cloud VM";
         }
 
         Dictionary<string, object> HandlePairRequest(string cNonce, string museLabel, out int httpCode, out string issuedCode)

@@ -51,12 +51,17 @@ try {
     $trayFiles = @(
         (Join-Path $RepoRoot 'MuseBridge\MuseBridgeTray.cs'),
         (Join-Path $RepoRoot 'MuseBridge\TrayStrings.cs'),
-        (Join-Path $RepoRoot 'MuseBridge\TrayTheme.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\TextMask.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\UiTheme.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\UiLayout.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\UiControls.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\CommandHistory.cs'),
         (Join-Path $RepoRoot 'MuseBridge\TrayHandoffServer.cs'),
         (Join-Path $RepoRoot 'MuseBridge\CompanionForm.cs')
     )
     $trayArgs = @(
         '/nologo', '/target:winexe', '/codepage:65001',
+        "/win32manifest:$(Join-Path $RepoRoot 'MuseBridge\MuseBridgeTray.manifest')",
         "/out:$trayExeStage",
         "/reference:$FrameworkDir\System.Windows.Forms.dll",
         "/reference:$FrameworkDir\System.Drawing.dll",
@@ -109,7 +114,7 @@ try {
         foreach ($fi in Get-ChildItem -LiteralPath $dirAbs -Recurse -File) {
             $rel = $fi.FullName.Substring($RepoRoot.Length + 1).Replace('\', '/')
             $baseName = $fi.Name
-            if ($rel -match '(^|/)(Tray|__pycache__|jupyter-env|workspace|dist|build|bin|obj)(/|$)') { continue }
+            if ($rel -match '(^|/)(Tray|CommandLog|__pycache__|jupyter-env|workspace|dist|build|bin|obj)(/|$)') { continue }
             if ($baseName -match '(?i)(password|passwd|token|api[_-]?key|secret)') { continue }
             if ($rel -match '(?i)(^|/)(config\.json|jupyter_server_config\.(json|py)|build-commit\.txt|install-(state|report|journal)\.json|models\.md|failure_budget\.json|wmi-task-status\.json|watchdog_.*\.txt|heartbeat.*\.txt|EXIT.*\.txt|RunLocalMuse\.bat)$') { continue }
             if ($baseName -match '(?i)(\.settings\.json|\.local\.json|\.exe|\.msi|\.log(\.\d+)?|\.flag|\.pyc|\.tmp|\.bak|\.pem|\.key|\.pfx|\.p12)$') { continue }
@@ -174,7 +179,10 @@ namespace MuseUnleashedSetup
     $csFiles = @(
         $genBuildInfo,
         (Join-Path $installerDir 'UiStrings.cs'),
-        (Join-Path $installerDir 'MuseTheme.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\TextMask.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\UiTheme.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\UiLayout.cs'),
+        (Join-Path $RepoRoot 'MuseBridge\UiControls.cs'),
         (Join-Path $installerDir 'Preflight.cs'),
         (Join-Path $installerDir 'HandoffServer.cs'),
         (Join-Path $installerDir 'InstallEngine.cs'),

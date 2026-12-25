@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Isolated unit and negative tests for SandboxContentsManager, isolated
 JupyterConfig builder, scripts/check-all.py, and google-pack/call_init_runner.py."""
+import contextlib
 import http.server
 import importlib.util
+import io
 import json
 import os
 import platform
@@ -13,6 +15,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "MuseBridge", "JupyterConfig"))
@@ -283,6 +286,57 @@ class CheckAllEvaluatorNegativeTests(unittest.TestCase):
             }]
             findings = check_all._evaluate_jupyter_config_acl(bad_entries, allowed_user_sids=[user_sid])
             self.assertEqual(len(findings), 1, "Expected JupyterConfig ACL violation for %s" % bad_acct)
+
+        # The owner can change the permissions, so a folder that belongs to another account is not closed.
+        owned = [dict(good_entries[0], sid=other_sid, account="PC\\otheruser", rights_mask=0xC0000, rights_text="owner")]
+        self.assertEqual(len(check_all._evaluate_jupyter_config_acl(owned, allowed_user_sids=[user_sid])), 1)
+        for mode in ("full", "sandbox"):
+            self.assertEqual(len(check_all._evaluate_install_folder_acl(owned, allowed_user_sids=[user_sid], mode=mode)), 1, mode)
+
+        log_finding = check_all._evaluate_jupyter_config_acl(
+            [dict(good_entries[0], path="C:\\MuseUnleashed\\MuseBridge\\CommandLog", sid="S-1-5-32-545", account="BUILTIN\\Users")],
+            allowed_user_sids=[user_sid])
+        self.assertEqual(len(log_finding), 1)
+        self.assertIn("CommandLog ACL violation", log_finding[0])
+        self.assertIn("command history exposure", log_finding[0])
+
+    def test_command_history_state_is_reported_but_never_fails(self):
+        tmp = tempfile.mkdtemp(prefix="muse_history_state_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        config_dir = os.path.join(tmp, "MuseBridge", "JupyterConfig")
+        log_dir = os.path.join(tmp, "MuseBridge", "CommandLog")
+        os.makedirs(config_dir)
+        self.assertEqual(check_all._command_history_state(config_dir)[0], "off")
+        os.makedirs(log_dir)
+        self.assertEqual(check_all._command_history_state(config_dir)[0], "not_started")
+
+        def status(text):
+            with open(os.path.join(log_dir, "recorder-status.json"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            return check_all._command_history_state(config_dir)
+
+        self.assertEqual(status(json.dumps({"state": "recording", "pid": os.getpid()})), ("recording", ""))
+        self.assertEqual(status(json.dumps({"state": "error", "error": "disk full"})), ("error", "disk full"))
+        for broken in ("", "{", "[]", '{"state": "recording", "pid": "x"}'):
+            self.assertEqual(status(broken)[0], "error", broken)
+        if sys.platform == "win32":
+            self.assertEqual(status(json.dumps({"state": "recording", "pid": 4}))[0], "not_started")
+
+    def test_steps_are_reported_for_a_progress_bar_only_when_asked(self):
+        checks = ("check_tailscale", "check_jupyter", "check_tray", "check_kernels", "check_agy", "check_hidden_window_audit")
+        runner = check_all.HealthRunner(install_root=tempfile.gettempdir(), config_path="missing.json", json_mode=True)
+        for asked, expected in (("1", ["PROGRESS %d/6" % n for n in range(1, 7)]), ("", [])):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.ExitStack() as stack:
+                for name in checks:
+                    stack.enter_context(mock.patch.object(runner, name, return_value=None))
+                stack.enter_context(mock.patch.object(check_all, "_load_config_allow_missing_pc_password", return_value=({}, False, None)))
+                stack.enter_context(mock.patch.dict(os.environ, {"MUSE_CHECK_PROGRESS": asked}))
+                stack.enter_context(contextlib.redirect_stdout(out))
+                stack.enter_context(contextlib.redirect_stderr(err))
+                self.assertEqual(runner.run(), 0)
+            self.assertEqual(err.getvalue().split("\n")[:-1], expected)
+            self.assertEqual(json.loads(out.getvalue())["overall"], "PASS")
 
     def test_deleted_pc_password_file_windows_vs_non_windows_and_negative_cases(self):
         tmp = tempfile.mkdtemp(prefix="muse_delpw_")

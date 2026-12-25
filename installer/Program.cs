@@ -100,8 +100,8 @@ namespace MuseUnleashedSetup
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            PreflightReport report = Preflight.Run();
-            Application.Run(new WizardForm(report));
+            PreflightReport report = StartupForm.RunPreflight();
+            if (report != null) Application.Run(new WizardForm(report));
             GC.KeepAlive(installerMutex);
             return 0;
         }

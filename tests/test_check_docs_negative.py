@@ -150,6 +150,28 @@ class CheckDocsNegativeTests(unittest.TestCase):
         res = _check_map(self.tmp)
         self.assertEqual(res["Manifest sync"][0], "FAIL")
 
+    def test_catches_companion_app_source_missing_from_a_build(self):
+        # Forgetting a file breaks only one of the ways to compile the app, on a user's PC.
+        for rel, line in (
+            ("scripts/build-installer.ps1", "        (Join-Path $RepoRoot 'MuseBridge\\CommandHistory.cs'),\n"),
+            ("scripts/install-fallback.ps1", "    (Join-Path $InstallRoot 'MuseBridge\\CommandHistory.cs'),\n"),
+            ("installer/InstallEngine.cs", '"CommandHistory.cs", '),
+        ):
+            p = os.path.join(self.tmp, rel)
+            with open(p, "r", encoding="utf-8-sig", newline="") as fh:
+                original = fh.read()
+            self.assertEqual(original.count(line), 1, rel)
+            with open(p, "w", encoding="utf-8", newline="") as fh:
+                fh.write(original.replace(line, ""))
+            status, detail = _check_map(self.tmp)["Manifest sync"]
+            self.assertEqual(status, "FAIL", rel)
+            self.assertIn("CommandHistory.cs", detail)
+            with open(p, "w", encoding="utf-8", newline="") as fh:
+                fh.write(original)
+        with open(os.path.join(self.tmp, "MuseBridge", "Forgotten.cs"), "w", encoding="utf-8-sig", newline="\n") as fh:
+            fh.write("class Forgotten { }\n")
+        self.assertIn("Forgotten.cs", _check_map(self.tmp)["Manifest sync"][1])
+
     def test_catches_personal_windows_path_leak(self):
         p = os.path.join(self.tmp, "docs", "tailscale.md")
         fake_user_path = "C:\\Users\\" + "johndoe99\\secret.txt"

@@ -8,6 +8,10 @@ Transparency matters because this repository ships both administrator-run Window
 - **GitHub Private Vulnerability Reporting:** **Not verified enabled** on `/security/advisories`; do not assume the GitHub "Report a vulnerability" form is active.
 - **Release binaries:** `MuseUnleashed-Setup.exe` is built automatically in GitHub Actions from `master` (Rolling Release `latest`) with `SHA256SUMS.txt` and `build-info.json` embedding the exact commit SHA. It is **unsigned**; verify `SHA256SUMS.txt` and commit SHA before running, or build locally from source via `scripts/build-installer.ps1`.
 
+## Before you review or report
+
+Some behavior looks dangerous but is intentional, such as the administrator kernel in Full Mode or the plaintext handoff password. Read [docs/security-design-decisions.md](docs/security-design-decisions.md) first: it lists each decision, what limits it, and which nearby problems are still real bugs worth reporting.
+
 ## Update trust model
 
 Skills (`skills/*/SKILL.md`) and docs (`docs/*.md`) are executable instructions followed by Muse, and `MuseUnleashed-Setup.exe` runs elevated on your PC. If the upstream repository were compromised, blindly pulling `master` could replace both instructions and PC binaries. Always:
@@ -40,7 +44,7 @@ Keep only placeholders (`<tailscale-ip>`, `<github-username>`, `<workspace-path>
 ## Emergency revocation (lost PC or compromised credentials)
 
 1. **Disconnect the PC from Tailscale immediately:** Open `https://login.tailscale.com/admin/machines` from any trusted device and remove/revoke the PC device record.
-2. **Stop the local bridge (if you have PC access):** Right-click Tray -> **Exit (stop Jupyter & Tailscale)**, then run `MuseUnleashed-Setup.exe` -> **Uninstall** (or **Rotate Password** if you still control the PC, which immediately invalidates old passwords and sessions).
+2. **Stop the local bridge (if you have PC access):** Right-click Tray -> **Exit (stop Jupyter & Tailscale)**, then run `MuseUnleashed-Setup.exe` -> **Uninstall** (or **Reset Connection Password** if you still control the PC, which immediately invalidates old passwords and sessions).
 3. **Purge cloud workspace secrets:** Delete `jupyter-password.txt` and `config.json` from Muse's cloud workspace.
 4. **If optional Google Pack channels were enabled:** Revoke sessions in your Google Account Security dashboard and run `agy logout` on the PC if accessible.
 

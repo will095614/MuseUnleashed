@@ -12,6 +12,19 @@ Tray launches Jupyter with `JUPYTER_CONFIG_DIR=<InstallRoot>\MuseBridge\JupyterC
 - **XSRF & origin protection kept enabled:** `ServerApp.disable_check_xsrf = False`, `allow_origin = ""`, `allow_origin_pat = ""`. (`ServerApp.allow_remote_access = True` is required because the Muse cloud VM connects from another Tailscale IPv4 inside the WireGuard tunnel.)
 - **Sandbox symlink/junction guard:** In `sandbox` mode, `MuseBridge/JupyterConfig/sandbox_contents.py` registers `SandboxContentsManager`, which resolves real paths and checks Windows NTFS reparse points (`FILE_ATTRIBUTE_REPARSE_POINT`) on every path component, blocking any symlink, junction, or `..` traversal escaping `SandboxDir` with HTTP 403. *(Honest boundary: this guards Jupyter's file browser and Contents API; kernel code still runs as your non-elevated Windows user and is not jailed.)*
 
+## Command history (`MuseBridge/JupyterConfig/command_log.py`)
+
+`jupyter_server_config.py` replaces Jupyter's kernel connection class with one that also writes down what it forwards. Muse's own code is not involved and needs no change.
+
+- **What is recorded:** every `execute_request` (including silent ones and `user_expressions`) and debugger `evaluate` requests, with time, kernel ID, sender address, and code. When the reply arrives, a second line adds the status, the error type, and the duration.
+- **What is not recorded:** output, error messages, and answers typed into `input()`. `python job.py` is recorded as that one line, not the contents of `job.py`. Files that Muse reads or writes through Jupyter's file API (`driver.api_*`) are not listed; `jupyter.log` notes the files that were written, but not the ones that were read.
+- **Order:** the line is written before the kernel receives the command.
+- **Masking:** `text_mask.py` masks passwords, tokens, keys, and hashes in the formats it recognizes before writing. A secret in an unknown format stays readable, so commands should never contain secrets. `MuseBridge/TextMask.cs` holds the same rules for the two Windows programs, and `tests/test_command_history.py` compares both.
+- **Files:** `MuseBridge\CommandLog\commands.jsonl` (one JSON object per line), then `commands.1.jsonl` and `commands.2.jsonl` at 10 MB each. The oldest file is deleted. Code longer than 256 KB is cut and marked with `truncated_from`. `recorder-status.json` says whether recording works.
+- **Permissions:** Setup creates the folder with the same ACL as `JupyterConfig`. If the folder is missing, nothing is recorded, because creating it at run time could make it readable by other accounts.
+- **Fail open:** a recorder problem never blocks, delays, or changes a command. It is noted in `recorder-status.json`, the Companion App shows a warning, and `scripts/check-all.py` reports it under `command_history`.
+- **Not an audit log:** in Full Mode, code runs as administrator and can change these files. Muse must never edit, clear, or switch off the history; that is up to the owner.
+
 ## Driver (`jupyter/driver.py`) & Kernel (`jupyter/kernel.py`) contracts
 
 - **Protocol version guard:** `driver.DRIVER_PROTOCOL_VERSION` (currently `2`) must match `kernel.KERNEL_PROTOCOL_VERSION` (`2`); mismatches fail immediately with a plain update message.
@@ -29,4 +42,4 @@ Tray launches Jupyter with `JUPYTER_CONFIG_DIR=<InstallRoot>\MuseBridge\JupyterC
 
 - Deleting a kernel kills its entire detached process tree. Launch every long-running task via WMI `Win32_Process Create` (`ShowWindow = [uint16]0` + `powershell.exe -NoProfile -WindowStyle Hidden`) invoking `jupyter/wmi-run.ps1 -Wait` with **unique** `-StatusFile` and `-LogFile` paths per chat/task (prevents multi-chat collisions; masks secrets in status files; verifies PID + `started_at_utc` to prevent PID-recycling bugs).
 - Monitor long WMI tasks with Muse's built-in 5-minute recurring timer and clear the timer immediately on completion/failure/kill (hung tasks killed with headless `taskkill /PID <PID> /T /F`).
-- **Manual kernel cleanup (fallback only):** Normal code auto-deletes its own kernels. When leaked kernels exceed the `check-all` threshold (`> 10`), clean them manually via Tray **Fix bridge -> Clean Idle Kernels...** or `python jupyter/cleanup-kernels.py --dry-run` followed by `--i-confirm-long-tasks-are-wmi`. Keeps all `busy`, `starting`, and connected kernels plus the **newest 5 idle kernels** (`--keep 5`). Never auto-clean kernels without explicit confirmation.
+- **Manual kernel cleanup (fallback only):** Normal code auto-deletes its own kernels. When leaked kernels exceed the `check-all` threshold (`> 10`), clean them manually via Tray **Check & Repair -> Clean Idle Kernels...** or `python jupyter/cleanup-kernels.py --dry-run` followed by `--i-confirm-long-tasks-are-wmi`. Keeps all `busy`, `starting`, and connected kernels plus the **newest 5 idle kernels** (`--keep 5`). Never auto-clean kernels without explicit confirmation.

@@ -265,9 +265,35 @@ def _evaluate_password_file_acl(entries, password_file, sandbox_dir=None, allowe
     return findings
 
 
+def _command_history_state(config_dir):
+    """Return (state, detail) of the command history: recording, off, not_started, or error.
+
+    This is information, never a failure: Muse works without the history, and the Companion App
+    shows the owner a warning when nothing is recorded.
+    """
+    log_dir = os.path.join(os.path.dirname(os.path.abspath(config_dir)), "CommandLog")
+    if not os.path.isdir(log_dir):
+        return "off", "MuseBridge\\CommandLog is missing (Setup -> Update or Repair creates it)"
+    try:
+        with open(os.path.join(log_dir, "recorder-status.json"), "r", encoding="utf-8") as f:
+            status = json.load(f)
+        pid = int(status.get("pid") or 0)
+    except FileNotFoundError:
+        return "not_started", "recording starts the next time Jupyter starts"
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        return "error", "recorder-status.json is unreadable: %s" % e
+    if status.get("state") != "recording":
+        return "error", str(status.get("error") or "unknown recorder problem")
+    if sys.platform == "win32":
+        image = os.path.basename(_win_query_process_image(pid) or "").lower()
+        if not image.startswith(("python", "jupyter")):
+            return "not_started", "the Jupyter that last recorded is gone"
+    return "recording", ""
+
+
 def _evaluate_jupyter_config_acl(entries, allowed_user_sids=None):
-    """Verify MuseBridge\\JupyterConfig and jupyter_server_config.json deny read/write to broad groups
-    (Users, Everyone, Authenticated Users, Guests) and other local accounts."""
+    """Verify MuseBridge\\JupyterConfig, jupyter_server_config.json, and MuseBridge\\CommandLog deny
+    read/write to broad groups (Users, Everyone, Authenticated Users, Guests) and other local accounts."""
     allowed = set(_ACL_FULL_ALLOWED_SIDS)
     for s in allowed_user_sids or ():
         if s:
@@ -293,9 +319,11 @@ def _evaluate_jupyter_config_acl(entries, allowed_user_sids=None):
         seen.add(key)
         account = str(item.get("account") or sid)
         principal = ("%s (%s)" % (account, sid)) if (account and account != sid) else sid
+        is_log = path.replace("/", "\\").rstrip("\\").lower().endswith("\\commandlog")
         findings.append(
-            "JupyterConfig ACL violation: %s grants read/write access to %s (password hash exposure)"
-            % (path, principal)
+            "%s ACL violation: %s grants read/write access to %s (%s exposure)"
+            % ("CommandLog" if is_log else "JupyterConfig", path, principal,
+               "command history" if is_log else "password hash")
         )
     return findings
 
@@ -631,6 +659,9 @@ def _collect_windows_acls(paths, settings_user_profile=None):
         "    $inhOnly = (($r.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0); "
         "    $entries += [ordered]@{ path=$d; sid=$sid; account=$acct; rights_mask=$mask; rights_text=\"$($r.FileSystemRights)\"; access_type=\"$($r.AccessControlType)\"; is_inherited=[bool]$r.IsInherited; inherit_only=[bool]$inhOnly }; "
         "  } "
+        # An owner may change the permissions at any time, so the owner counts as someone with write access.
+        "  $own = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; "
+        "  $entries += [ordered]@{ path=$d; sid=$own; account=$acl.Owner; rights_mask=[uint32]0xC0000; rights_text='owner'; access_type='Allow'; is_inherited=$false; inherit_only=$false }; "
         "}; "
         "ConvertTo-Json -Depth 4 -Compress @{ allowed_user_sids=$allowedUsers; entries=$entries }"
     )
@@ -714,6 +745,7 @@ class HealthRunner:
         self.install_root = os.path.abspath(install_root)
         self.tray_dir = os.path.join(self.install_root, "MuseBridge", "Tray")
         self.config_dir = os.path.join(self.install_root, "MuseBridge", "JupyterConfig")
+        self.command_log_dir = os.path.join(self.install_root, "MuseBridge", "CommandLog")
         self.venv_dir = os.path.join(self.install_root, "jupyter-env")
         self.venv_python = os.path.join(self.venv_dir, "Scripts", "python.exe")
         self.venv_jupyter = os.path.join(self.venv_dir, "Scripts", "jupyter.exe")
@@ -733,6 +765,11 @@ class HealthRunner:
         self.results.append({"name": name, "state": state, "detail": detail})
         if not self.json_mode:
             print("[%s] %s - %s" % (state, name, detail))
+
+    def step_done(self, finished):
+        # The Companion App and Setup show this in a progress bar. Off unless asked for.
+        if os.environ.get("MUSE_CHECK_PROGRESS") == "1":
+            print("PROGRESS %d/6" % finished, file=sys.stderr, flush=True)
 
     def check_tailscale(self):
         if platform.system() != "Windows":
@@ -980,14 +1017,14 @@ class HealthRunner:
             problems.extend(pp_probs)
 
             # Strict mode-aware install-folder ACL + JupyterConfig read ACL + password-file ACL
-            acl_dirs = [d for d in (self.install_root, self.tray_dir, self.config_dir, self.venv_dir) if os.path.isdir(d)]
+            acl_dirs = [d for d in (self.install_root, self.tray_dir, self.config_dir, self.command_log_dir, self.venv_dir) if os.path.isdir(d)]
             entries, allowed_users = _collect_windows_acls(acl_dirs, settings_user_profile=settings_user_profile)
             acl_findings = _evaluate_install_folder_acl(entries, allowed_user_sids=allowed_users, mode=mode)
             if acl_findings:
                 problems.append("install-folder ACL violation (%s mode): %s" % (mode, "; ".join(acl_findings)))
 
             jcfg_paths = [
-                p for p in (self.config_dir, os.path.join(self.config_dir, "jupyter_server_config.json"))
+                p for p in (self.config_dir, os.path.join(self.config_dir, "jupyter_server_config.json"), self.command_log_dir)
                 if os.path.exists(p)
             ]
             if jcfg_paths:
@@ -1152,15 +1189,21 @@ class HealthRunner:
                 pass
 
         self.check_tailscale()
+        self.step_done(1)
         if cfg_err:
             self.segment("Jupyter", "FAIL", cfg_err)
             session = None
         else:
             session = self.check_jupyter(cfg)
+        self.step_done(2)
         self.check_tray(cfg)
+        self.step_done(3)
         self.check_kernels(session)
+        self.step_done(4)
         self.check_agy()
+        self.step_done(5)
         self.check_hidden_window_audit()
+        self.step_done(6)
 
         failed = [r["name"] for r in self.results if r["state"] == "FAIL"]
         skipped = [r["name"] for r in self.results if r["state"] == "SKIP"]
@@ -1174,6 +1217,9 @@ class HealthRunner:
             "skipped": skipped,
             "segments": self.results,
         }
+        if platform.system() == "Windows":
+            state, detail = _command_history_state(self.config_dir)
+            payload["command_history"] = {"state": state, "detail": detail}
         if self.json_mode:
             print(json.dumps(payload, indent=2))
         else:
@@ -1181,6 +1227,9 @@ class HealthRunner:
             print("Summary:")
             for r in self.results:
                 print("  %s: %s" % (r["name"], r["state"]))
+            if "command_history" in payload:
+                history = payload["command_history"]
+                print("  Command history: %s%s" % (history["state"], (" - " + history["detail"]) if history["detail"] else ""))
             if failed:
                 if skipped:
                     print("Skipped segment(s): %s" % ", ".join(skipped))

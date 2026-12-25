@@ -108,6 +108,6 @@ if ($Json) {
     } | ConvertTo-Json -Depth 4
 } else {
     Write-Host ''
-    Write-Host 'Result: FAIL (native fallback mode because Python/venv is unavailable - re-run MuseUnleashed-Setup.exe -> Repair).'
+    Write-Host 'Result: FAIL (native fallback mode because Python/venv is unavailable - re-run MuseUnleashed-Setup.exe -> Update or Repair).'
 }
 exit 1

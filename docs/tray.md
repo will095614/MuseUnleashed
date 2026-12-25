@@ -1,15 +1,15 @@
 # Tray Companion App Specification (tray)
 
-This document specifies **MuseUnleashed** Tray Companion App behavior (internal executable name: `MuseBridgeTray.exe`, bilingual English / Traditional Chinese UI via `MuseBridge/TrayStrings.cs` only).
+This document specifies **MuseUnleashed** Tray Companion App behavior (internal executable name: `MuseBridgeTray.exe`, English / Traditional Chinese / Simplified Chinese UI via `MuseBridge/TrayStrings.cs` only).
 
-**Headless requirement:** Every child process Tray spawns internally (`schtasks`, `tailscale`, `sc`, Jupyter, `taskkill`, `check-all.py`, `cleanup-kernels.py`, hidden PowerShell firewall cleanup) MUST use `UseShellExecute = false` with `CreateNoWindow = true` so no console window ever flashes on the user's desktop. The only visible external launches are single-argument shell opens when the user explicitly clicks a URL, tutorial HTML, or folder button (such as **Open Tailscale Admin Console**, **Open Visual Guide**, or **Open Log Folder**).
+**Headless requirement:** Every child process Tray spawns internally (`schtasks`, `tailscale`, `sc`, Jupyter, `taskkill`, `check-all.py`, `cleanup-kernels.py`, hidden PowerShell firewall cleanup) MUST use `UseShellExecute = false` with `CreateNoWindow = true` so no console window ever flashes on the user's desktop. The only visible external launches are single-argument shell opens when the user explicitly clicks a URL, tutorial HTML, or folder button (such as **Tailscale Admin Console**, **Open visual guide**, or **Open folder**).
 
 ## Startup, window lifecycle, and single-instance wake-up
 
 - **Silent login startup:** Starting `MuseBridgeTray.exe` at Windows login (`MuseBridge-Login`) starts quietly in the system tray without popping up a window.
-- **Opening the Companion App:** Left-clicking or double-clicking the tray icon opens the fixed-size blue-and-white rounded **MuseUnleashed Companion App** (`FormBorderStyle.FixedSingle`, non-resizable, `MaximizeBox = false`).
+- **Opening the Companion App:** Left-clicking or double-clicking the tray icon opens the fixed-size blue-and-white rounded **MuseUnleashed Companion App** (`FormBorderStyle.FixedSingle`, non-resizable, `MaximizeBox = false`). It is DPI aware (`MuseBridgeTray.manifest`), so text stays sharp at any display scale; on a small screen the window shrinks to fit and pages scroll.
 - **Single-instance wake-up & Start Menu launch:** Start Menu -> **Start MuseUnleashed** launches `MuseBridgeTray.exe --show`, so when Tray was stopped it starts and opens the Companion App window directly (unlike `MuseBridge-Login`, which runs without `--show` to stay silent in the tray). Launching `MuseBridgeTray.exe` while an instance is already running signals the running instance via a user-scoped named event (`MuseBridgeShowWindowEvent`, with Medium Mandatory Integrity Label so a standard-user launch can wake an elevated Full-mode instance) and brings the Companion App window to the foreground instead of silently exiting.
-- **Close-to-tray safety (`X` or `Esc`):** Closing the Companion App window with `X` or pressing `Esc` **only hides the window back to the system tray** and **never** stops Tray, Jupyter, or Tailscale. The first time the window is hidden to the tray in a session, Tray displays a subtle balloon tip confirming the bridge is still running.
+- **Close-to-tray safety (`X` or `Esc`):** Closing the Companion App window with `X` or pressing `Esc` **only hides the window back to the system tray** and **never** stops Tray, Jupyter, or Tailscale. `Ctrl+Tab` moves between tabs and `F5` refreshes the current one. The first time the window is hidden to the tray in a session, Tray displays a subtle balloon tip confirming the bridge is still running.
 - **Explicit Exit only:** Stopping Jupyter and Tailscale happens **only** when the user explicitly clicks **Stop & Exit** (in the **Guide & About** tab) or right-clicks the tray icon -> **Exit (stop Jupyter & Tailscale)** and confirms the warning dialog.
 
 ## Tray icon states & accessibility
@@ -19,32 +19,41 @@ The tray taskbar icon uses the MuseUnleashed app icon (`assets/muse-unleashed-ic
 | Status Dot | Meaning |
 |---|---|
 | **Green** | Jupyter running, Tailscale connected |
-| **Yellow** | Starting, or Jupyter running while Tailscale is disconnected |
-| **Red** | Startup failed, port 8888 conflict, Tailscale IPv4 unavailable, 24h auto-restart failure limit reached, settings invalid/corrupt (fail-closed), or Sandbox mode launched elevated (fail-closed) |
+| **Yellow** | Starting, waiting for a Tailscale address (continues by itself), or Jupyter running while Tailscale is disconnected |
+| **Red** | Startup failed, port 8888 conflict, 24h auto-restart failure limit reached, settings invalid/corrupt (fail-closed), or Sandbox mode launched elevated (fail-closed) |
 | **Gray** | Stopped (`user_stopped.flag` present after confirmed Exit; icon subtly dimmed) |
 
-## Five Companion App tabs
+## Six Companion App tabs
 
 1. **Overview:**
-   - Displays live bridge health status, contextual alert banners (stopped, Tailscale offline, port conflict, 24h crash limit, fail-closed settings or elevation errors), Tailscale IPv4 with 1-click Copy, connection port, PC name, access mode, process privilege, boot startup state, and install path.
-   - Quick action buttons: **Restart Jupyter** (prompts if active/busy kernels exist), **Restart Tailscale** (requires elevation; shows clear Sandbox guidance when non-elevated), **Open Tailscale Admin Console**, and **Copy Repo URL** (`https://github.com/will095614/MuseUnleashed`).
-2. **Check & Repair (replaces legacy `/fix-bridge` skill):**
+   - Displays live bridge health status with the matching next step (stopped, Tailscale offline, port conflict, 24h crash limit, fail-closed settings or elevation errors), the 4 latest commands, Tailscale IPv4 with 1-click Copy, connection port, PC name, access mode, process privilege, boot startup state, and install path.
+   - Quick action buttons: **Restart Jupyter** (prompts if active/busy kernels exist), **Restart Tailscale** (requires elevation; shows clear Standard Mode guidance when non-elevated), and **Tailscale Admin Console**.
+2. **Command History:**
+   - Shows every piece of code Muse sent to this PC through Jupyter: newest first, with time, duration, result (finished, failed with the error type, canceled, still running), and the sender's Tailscale address. Selecting a row shows the full text.
+   - Supports search, **Failed only**, **Copy**, and **Clear history...** (asks first; recording continues with an empty list). New commands appear within 2 seconds.
+   - The Jupyter server on this PC writes the record before the kernel receives the command, so nothing on the cloud side has to cooperate. Recognizable passwords and keys are masked before anything reaches the disk. Output and answers typed into `input()` are never recorded. Details and file format: [docs/jupyter.md](jupyter.md).
+   - **Never silently off:** If recording does not work, Muse keeps working, and both this tab and Overview show a warning that names the reason (folder missing, not started yet, write error, or no permission to read).
+   - It is a convenience view, not an audit log. See D-10 in [docs/security-design-decisions.md](security-design-decisions.md).
+3. **Check & Repair (replaces legacy `/fix-bridge` skill):**
    - Protected against concurrent runs and mutually exclusive with `MuseUnleashed-Setup.exe` via `MuseBridgeFixMutex` / `MuseUnleashedInstallerMutex` (acquired for the duration of active check/repair/cleanup operations and released on completion).
-   - Runs `scripts/check-all.py --json` (all 6 segments: Tailscale, Jupyter, Tray, Kernels, optional CLI check, Hidden-window audit) and renders 6 visual status cards plus an expandable diagnostic output box (auto-expanded on failures). Falls back automatically to native C# checks if Python or `jupyter-env` is missing/broken.
+   - Runs `scripts/check-all.py --json` (all 6 segments: Tailscale, Jupyter, Tray, Kernels, optional CLI check, Hidden-window audit) and explains each result in one plain sentence, problems first. **Show details** reveals the technical output. Falls back automatically to native C# checks if Python or `jupyter-env` is missing/broken.
+   - A progress bar shows how many of the 6 segments are done (`check-all.py` reports each one when `MUSE_CHECK_PROGRESS=1` is set).
    - **Respects `user_stopped.flag`:** If the user previously clicked Exit, Check & Repair runs diagnostics ONLY, disables repair/cleanup actions, and never overrides the stop flag.
    - **Repair scope:**
      - *Handled locally:* Tailscale reconnect (`EnsureTailscale`), clearing 24h failure budget and restarting unhealthy Jupyter safely while `watchdog_pause_until.txt` is set, cleaning stale `MuseBridge-Handoff-Temp` firewall rule (when elevated), and manual idle kernel cleanup (**Clean Idle Kernels...** keeps the newest 5 idle kernels, never touches busy/starting/connected kernels, shows exact counts and a process-kill warning, and deletes only after explicit confirmation).
-     - *Requires re-running `MuseUnleashed-Setup.exe` -> Repair:* Rebuilding a broken Python venv / kernelspec, recreating deleted firewall rules or scheduled tasks, repairing corrupt `MuseBridgeTray.settings.json`, or resetting the locked password.
-     - *Sandbox mode boundary:* Tray runs Limited (non-elevated), so it refuses privileged service/task/firewall repairs and directs the user to run `MuseUnleashed-Setup.exe` -> Repair (never attempting remote UAC prompts).
-   - **Copy Diagnostic Report:** Copies a secret-redacted report (`Core.MaskSecrets`) containing mode, privilege, commit, all 6 segment states/details, and masked diagnostic output.
-3. **Connect / Pair with Muse:**
+     - **Repair** is offered only when one of these can help.
+     - *Requires re-running `MuseUnleashed-Setup.exe` -> Update or Repair:* Rebuilding a broken Python venv / kernelspec, recreating deleted firewall rules or scheduled tasks, repairing corrupt `MuseBridgeTray.settings.json`, or resetting the locked password.
+     - *Sandbox mode boundary:* Tray runs Limited (non-elevated), so it refuses privileged service/task/firewall repairs and directs the user to run `MuseUnleashed-Setup.exe` -> Update or Repair (never attempting remote UAC prompts).
+   - **Copy report:** Copies a secret-redacted report (`Core.MaskSecrets`) containing mode, privilege, commit, command history state, all 6 segment states/details, and masked diagnostic output.
+4. **Connect Muse:**
    - Built-in one-time Tailnet-only PC-approved pairing listener (`TrayHandoffServer`, matching the Setup Wizard protocol and `jupyter/handoff.py`) using the **existing password without rotating it**.
    - Adds temporary firewall rule `MuseBridge-Handoff-Temp` when elevated and removes it unconditionally on completion, rejection, TTL expiry (10 minutes), stop, or Tray exit. In Sandbox mode (non-elevated), notes that if Windows Firewall blocks direct pairing, the user can use **Open Password File Folder** (file attachment fallback, never pasting passwords as text) or re-run `MuseUnleashed-Setup.exe` -> **Connect / Re-pair with Muse**.
-   - Includes 1-click **Copy 3-Line Instructions** for Muse Space / persistent instructions.
-4. **Logs:**
+   - Opening and closing the listener runs in the background, so the window never freezes.
+   - Includes 1-click **Copy instructions** (3 lines) for Muse Space / persistent instructions.
+5. **Logs:**
    - Redacted log viewer covering all 6 log files: `tray.log`, `jupyter.log`, `watchdog.log`, `headless.log`, `fix.log`, and `install.log` (checks Tray folder first, then `%LOCALAPPDATA%\MuseUnleashed\install.log`).
-   - Supports live case-insensitive keyword search filtering with matching line counts, **Refresh**, **Copy Redacted Log** (always passed through `Core.MaskSecrets`), and **Open Log Folder**.
-5. **Guide & About:**
+   - Supports live case-insensitive keyword search filtering with matching line counts, **Refresh**, **Copy text** (always passed through `Core.MaskSecrets`), and **Open folder**.
+6. **Guide & About:**
    - Plain-language guide cards explaining close-to-tray vs. stop, tray icon colors, Tailscale key expiry & sleep behavior, and maintenance via Setup.
    - Quick buttons to open `MuseBridge-Tutorial.html`, open the workspace folder, open the install folder, and copy the repository URL.
    - Shows build commit SHA, mode, MIT license, the prominent unofficial / non-affiliated with Meta Platforms, Inc. notice, and the bottom **Stop & Exit** button.
@@ -57,7 +66,8 @@ Right-clicking the Tray icon provides quick shortcuts:
 Status: Jupyter running, Tailscale connected
 ──────────────────────────────────────────
 Open MuseUnleashed              (default — also click / double-click)
-Check & Repair (Fix bridge)
+Command History
+Check & Repair
 Connect / Pair with Muse
 View Logs
 ──────────────────────────────────────────
@@ -65,7 +75,7 @@ Restart Jupyter
 Restart Tailscale service
 Open Tailscale admin console
 ──────────────────────────────────────────
-Language -> English / Traditional Chinese
+Language -> English / Traditional Chinese / Simplified Chinese
 About MuseUnleashed
 ──────────────────────────────────────────
 Exit (stop Jupyter & Tailscale)

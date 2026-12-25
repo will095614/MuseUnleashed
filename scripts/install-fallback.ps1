@@ -110,6 +110,64 @@ function Test-SameOrParent([string]$ParentCand, [string]$ChildPath) {
     return ($c.Equals($p, [StringComparison]::OrdinalIgnoreCase) -or $c.StartsWith($p + '\', [StringComparison]::OrdinalIgnoreCase))
 }
 
+function Set-StrictDirectoryAcl([string]$DirPath, [string[]]$FullSids, [string[]]$ModifySids, [string[]]$ReadExecSids, [string[]]$ReadSids) {
+    # Brand-new protected DirectorySecurity strips BOTH inherited and stale explicit ACEs.
+    $ds = New-Object System.Security.AccessControl.DirectorySecurity
+    $ds.SetAccessRuleProtection($true, $false)
+    $inh = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    $prop = [System.Security.AccessControl.PropagationFlags]::None
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+    foreach ($s in @($FullSids)) {
+        if ($s) { $ds.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), 'FullControl', $inh, $prop, $allow))) }
+    }
+    foreach ($s in @($ModifySids)) {
+        if ($s) { $ds.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), ([System.Security.AccessControl.FileSystemRights]::Modify -bor [System.Security.AccessControl.FileSystemRights]::Synchronize), $inh, $prop, $allow))) }
+    }
+    foreach ($s in @($ReadExecSids)) {
+        if ($s) { $ds.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), ([System.Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [System.Security.AccessControl.FileSystemRights]::Synchronize), $inh, $prop, $allow))) }
+    }
+    foreach ($s in @($ReadSids)) {
+        if ($s) { $ds.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), ([System.Security.AccessControl.FileSystemRights]::Read -bor [System.Security.AccessControl.FileSystemRights]::Synchronize), $inh, $prop, $allow))) }
+    }
+    $ds.SetOwner((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544'))) # Owners can undo permissions.
+    [System.IO.Directory]::SetAccessControl($DirPath, $ds)
+}
+
+function Set-StrictFileAcl([string]$FilePath, [string[]]$FullSids, [string[]]$ModifySids, [string[]]$ReadSids) {
+    $fs = New-Object System.Security.AccessControl.FileSecurity
+    $fs.SetAccessRuleProtection($true, $false)
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+    foreach ($s in @($FullSids)) {
+        if ($s) { $fs.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), 'FullControl', $allow))) }
+    }
+    foreach ($s in @($ModifySids)) {
+        if ($s) { $fs.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), ([System.Security.AccessControl.FileSystemRights]::Modify -bor [System.Security.AccessControl.FileSystemRights]::Synchronize), $allow))) }
+    }
+    foreach ($s in @($ReadSids)) {
+        if ($s) { $fs.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), ([System.Security.AccessControl.FileSystemRights]::Read -bor [System.Security.AccessControl.FileSystemRights]::Synchronize), $allow))) }
+    }
+    $fs.SetOwner((New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')))
+    [System.IO.File]::SetAccessControl($FilePath, $fs)
+}
+
+# Returns the first file or folder that belongs to neither the system, nor administrators, nor this user.
+function Find-ForeignItem([string]$Root, [string]$Workspace, [string[]]$TrustedSids) {
+    $folders = New-Object System.Collections.Generic.Stack[string]
+    $folders.Push($Root)
+    while ($folders.Count -gt 0) {
+        $folder = $folders.Pop()
+        foreach ($item in @($folder) + @([System.IO.Directory]::GetFiles($folder))) {
+            $owner = [System.IO.File]::GetAccessControl($item, 'Owner').GetOwner([System.Security.Principal.SecurityIdentifier])
+            if (-not $owner -or $TrustedSids -notcontains $owner.Value) { return $item }
+        }
+        foreach ($sub in [System.IO.Directory]::GetDirectories($folder)) {
+            if ($sub -eq $Workspace) { continue }
+            if ([System.IO.File]::GetAttributes($sub) -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+            $folders.Push($sub)
+        }
+    }
+}
+
 function Assert-SafeInstallPaths([string]$Root, [string]$ModeVal, [string]$SbDir, [string]$UserProf) {
     $fullRoot = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
     if ($fullRoot.Length -le 3) { throw "Install folder cannot be a drive root ($fullRoot)." }
@@ -133,8 +191,9 @@ function Assert-SafeInstallPaths([string]$Root, [string]$ModeVal, [string]$SbDir
         if ($fullSb.Length -le 3) { throw "SandboxDir cannot be a drive root." }
         $td = Join-Path $fullRoot 'MuseBridge\Tray'
         $cd = Join-Path $fullRoot 'MuseBridge\JupyterConfig'
-        if ((Test-SameOrParent $fullSb $td) -or (Test-SameOrParent $fullSb $cd)) {
-            throw "Unsafe SandboxDir: must NOT contain MuseBridge\Tray or MuseBridge\JupyterConfig."
+        $ld = Join-Path $fullRoot 'MuseBridge\CommandLog'
+        if ((Test-SameOrParent $fullSb $td) -or (Test-SameOrParent $fullSb $cd) -or (Test-SameOrParent $fullSb $ld)) {
+            throw "Unsafe SandboxDir: must NOT contain MuseBridge\Tray, MuseBridge\JupyterConfig, or MuseBridge\CommandLog."
         }
     }
 }
@@ -187,6 +246,25 @@ $pwFile = Join-Path $TrayDir 'jupyter-password.txt'
 $isoJson = Join-Path $ConfigDir 'jupyter_server_config.json'
 $legacyJupJson = if ($InteractiveUserProfile) { Join-Path $InteractiveUserProfile '.jupyter\jupyter_server_config.json' } else { '' }
 $isExistingInstall = (Test-Path -LiteralPath (Join-Path $TrayDir 'MuseBridgeTray.settings.json')) -or (Test-Path -LiteralPath $isoJson) -or (Test-Path -LiteralPath $pwFile) -or (Test-Path -LiteralPath (Join-Path $InstallRoot 'jupyter\config.json'))
+if (-not $isExistingInstall) {
+    # On many PCs every Windows account may change new folders under C:\. Programs from this folder run as
+    # administrator below, so refuse files from other accounts and close the folder first.
+    New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
+    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464',
+        [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value, $InteractiveUserSid)
+    foreach ($look in 'before closing it', 'after closing it') {
+        $foreign = Find-ForeignItem -Root $InstallRoot -Workspace $SandboxDir -TrustedSids $trusted
+        if ($foreign) {
+            Write-Host "[FAIL] The install folder contains files from another Windows account: $foreign"
+            Write-Host 'Delete them or use another folder, then run this script again.'
+            exit 1
+        }
+        if ([System.IO.Directory]::GetAccessControl($InstallRoot, 'Access').AreAccessRulesProtected) { continue }
+        $modify = if ($Mode -eq 'sandbox' -and $InteractiveUserSid) { @($InteractiveUserSid) } else { @() }
+        $read = if ($Mode -eq 'sandbox') { @() } else { @('S-1-5-32-545') }
+        Set-StrictDirectoryAcl -DirPath $InstallRoot -FullSids @('S-1-5-18', 'S-1-5-32-544') -ModifySids $modify -ReadExecSids $read -ReadSids @()
+    }
+}
 New-Item -ItemType Directory -Force -Path $TrayDir | Out-Null
 New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 if ($Mode -eq 'sandbox') { New-Item -ItemType Directory -Force -Path $SandboxDir | Out-Null }
@@ -269,44 +347,6 @@ Write-Host '[PASS] Step 3 venv and native kernelspec ready.'
 # Step 4: Locked 36-char random password (rejection-sampled, ACL locked before writing) + isolated JupyterConfig
 $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $builder = Join-Path $ConfigDir 'build_jupyter_config.py'
-
-function Set-StrictDirectoryAcl([string]$DirPath, [string[]]$FullSids, [string[]]$ModifySids, [string[]]$ReadExecSids, [string[]]$ReadSids) {
-    # Brand-new protected DirectorySecurity strips BOTH inherited and stale explicit ACEs.
-    $ds = New-Object System.Security.AccessControl.DirectorySecurity
-    $ds.SetAccessRuleProtection($true, $false)
-    $inh = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
-    $prop = [System.Security.AccessControl.PropagationFlags]::None
-    $allow = [System.Security.AccessControl.AccessControlType]::Allow
-    foreach ($s in @($FullSids)) {
-        if ($s) { $ds.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), 'FullControl', $inh, $prop, $allow))) }
-    }
-    foreach ($s in @($ModifySids)) {
-        if ($s) { $ds.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), ([System.Security.AccessControl.FileSystemRights]::Modify -bor [System.Security.AccessControl.FileSystemRights]::Synchronize), $inh, $prop, $allow))) }
-    }
-    foreach ($s in @($ReadExecSids)) {
-        if ($s) { $ds.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), ([System.Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [System.Security.AccessControl.FileSystemRights]::Synchronize), $inh, $prop, $allow))) }
-    }
-    foreach ($s in @($ReadSids)) {
-        if ($s) { $ds.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), ([System.Security.AccessControl.FileSystemRights]::Read -bor [System.Security.AccessControl.FileSystemRights]::Synchronize), $inh, $prop, $allow))) }
-    }
-    [System.IO.Directory]::SetAccessControl($DirPath, $ds)
-}
-
-function Set-StrictFileAcl([string]$FilePath, [string[]]$FullSids, [string[]]$ModifySids, [string[]]$ReadSids) {
-    $fs = New-Object System.Security.AccessControl.FileSecurity
-    $fs.SetAccessRuleProtection($true, $false)
-    $allow = [System.Security.AccessControl.AccessControlType]::Allow
-    foreach ($s in @($FullSids)) {
-        if ($s) { $fs.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), 'FullControl', $allow))) }
-    }
-    foreach ($s in @($ModifySids)) {
-        if ($s) { $fs.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), ([System.Security.AccessControl.FileSystemRights]::Modify -bor [System.Security.AccessControl.FileSystemRights]::Synchronize), $allow))) }
-    }
-    foreach ($s in @($ReadSids)) {
-        if ($s) { $fs.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($s)), ([System.Security.AccessControl.FileSystemRights]::Read -bor [System.Security.AccessControl.FileSystemRights]::Synchronize), $allow))) }
-    }
-    [System.IO.File]::SetAccessControl($FilePath, $fs)
-}
 
 function Set-PasswordFileStrictAcl([string]$Path, [string]$Sid, [switch]$CreateIfMissing) {
     if ($CreateIfMissing -and -not (Test-Path -LiteralPath $Path)) {
@@ -416,6 +456,7 @@ $iconIco = Join-Path $InstallRoot 'assets\muse-unleashed-icon.ico'
 $iconPng = Join-Path $InstallRoot 'assets\muse-unleashed-icon.png'
 $trayCscArgs = @(
     '/nologo', '/target:winexe', '/codepage:65001',
+    "/win32manifest:$(Join-Path $InstallRoot 'MuseBridge\MuseBridgeTray.manifest')",
     "/out:$trayExe",
     '/reference:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Windows.Forms.dll',
     '/reference:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Drawing.dll',
@@ -432,7 +473,11 @@ if (Test-Path -LiteralPath $iconPng) {
 $trayCscArgs += @(
     (Join-Path $InstallRoot 'MuseBridge\MuseBridgeTray.cs'),
     (Join-Path $InstallRoot 'MuseBridge\TrayStrings.cs'),
-    (Join-Path $InstallRoot 'MuseBridge\TrayTheme.cs'),
+    (Join-Path $InstallRoot 'MuseBridge\TextMask.cs'),
+    (Join-Path $InstallRoot 'MuseBridge\UiTheme.cs'),
+    (Join-Path $InstallRoot 'MuseBridge\UiLayout.cs'),
+    (Join-Path $InstallRoot 'MuseBridge\UiControls.cs'),
+    (Join-Path $InstallRoot 'MuseBridge\CommandHistory.cs'),
     (Join-Path $InstallRoot 'MuseBridge\TrayHandoffServer.cs'),
     (Join-Path $InstallRoot 'MuseBridge\CompanionForm.cs')
 )
@@ -480,9 +525,13 @@ if ($InteractiveUserProfile) {
 
 $adminSids = @('S-1-5-18', 'S-1-5-32-544')
 $userOnly = if ($InteractiveUserSid) { @($InteractiveUserSid) } else { @() }
-foreach ($d in @($InstallRoot, $TrayDir, $ConfigDir, $VenvDir)) {
+# Commands can contain private details, so the history folder is as closed as JupyterConfig.
+# command_log.py records nothing until this folder exists.
+$CommandLogDir = Join-Path (Split-Path -Parent $ConfigDir) 'CommandLog'
+New-Item -ItemType Directory -Force -Path $CommandLogDir | Out-Null
+foreach ($d in @($InstallRoot, $TrayDir, $ConfigDir, $VenvDir, $CommandLogDir)) {
     if (-not (Test-Path -LiteralPath $d)) { continue }
-    $isConfigDir = $d.Equals($ConfigDir, [StringComparison]::OrdinalIgnoreCase)
+    $isConfigDir = @($ConfigDir, $CommandLogDir) -contains $d
     if ($Mode -eq 'sandbox') {
         Set-StrictDirectoryAcl -DirPath $d -FullSids $adminSids -ModifySids $userOnly -ReadExecSids @() -ReadSids @()
     } elseif ($isConfigDir) {

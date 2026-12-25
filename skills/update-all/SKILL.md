@@ -5,7 +5,7 @@
 Use this when the user asks to update MuseUnleashed (or migrate an older `MuseForWindows` install) to the latest repo commit, or check whether their PC and cloud copies are in sync ("update everything", "is my install current?").
 
 - For first-time installation on a new PC: guide the user to run `MuseUnleashed-Setup.exe` (see `README.md` and `docs/setup-muse-local.md`).
-- For a broken local bridge: ask the user to click Tray -> **Fix bridge** first (or if the bridge is completely down, manually download `MuseUnleashed-Setup.exe` on the Windows PC and choose **Repair**; note a phone cannot run the `.exe` or click UAC).
+- For a broken local bridge: ask the user to click Tray -> **Check & Repair** first (or if the bridge is completely down, manually download `MuseUnleashed-Setup.exe` on the Windows PC and choose **Update or Repair**; note a phone cannot run the `.exe` or click UAC).
 
 ## Reporting to the user (plain language, always)
 
@@ -36,17 +36,17 @@ Sweep beyond the git diff:
 
 - Core files vs optional Google Pack files (confirming `install-state.json` selected channels stay respected).
 - Retired skills or files left in cloud workspace (for example, legacy `skills/fix-bridge/` or `docs/desktop-automation.md`): list them explicitly for user-approved cleanup.
-- Machine state implied by `specs/install-manifest.json` (isolated `MuseBridge\JupyterConfig`, `SchemaVersion: 2`, strict mode-aware ACLs, Start Menu `Start MuseUnleashed` shortcut, retired `RunLocalMuse.bat`).
-- **Intentional design is not drift:** Never propose "fixing" deliberate designs (cloud password-card sign-in + user 2FA, no version numbers / rolling `latest` release, single-folder install, full vs sandbox user choice, locked plaintext password file, Tailscale key expiry disabled, Tray Exit stopping Jupyter & Tailscale with auto-resume after reboot, headless local execution, cloud browser default, user-decided optional Google dispatch without difficulty judging or auto-spending).
+- Machine state implied by `specs/install-manifest.json` (isolated `MuseBridge\JupyterConfig`, `MuseBridge\CommandLog`, `SchemaVersion: 2`, strict mode-aware ACLs, Start Menu `Start MuseUnleashed` shortcut, retired `RunLocalMuse.bat`).
+- **Intentional design is not drift:** Never propose "fixing" deliberate designs (cloud password-card sign-in + user 2FA, no version numbers / rolling `latest` release, single-folder install, full vs sandbox user choice, locked plaintext password file, Tailscale key expiry disabled, Tray Exit stopping Jupyter & Tailscale with auto-resume after reboot, headless local execution, the local command history, cloud browser default, user-decided optional Google dispatch without difficulty judging or auto-spending).
 
 Wait for the user's explicit confirmation before proceeding to Stage 3.
 
 ### Stage 3: Back up & apply (fixed overwrite standard)
 
-1. **PC mechanical update (user runs `MuseUnleashed-Setup.exe` -> Update):**
-   - Ask the user to download the matching `MuseUnleashed-Setup.exe` (verified via `SHA256SUMS.txt` / `build-info.json` for the pinned commit) on their Windows PC and select **Update**.
-   - The installer automatically checks for active kernels, creates an external timestamped backup (`<InstallRoot>-backup-<YYYYMMDD-HHMMSS>`), preserves `MuseBridgeTray.settings.json` custom values, `Mode`, `SandboxDir`, `RootDir`, `Port`, `HasBootTask`, `jupyter/config.json`, `jupyter-password.txt`, `workspace/`, and `install-state.json`, updates repo files and Tray, and rolls back automatically on failure.
-   - *(If migrating from `MuseForWindows`, the installer migrates in place without moving the folder and preserves the existing password unless the user explicitly chooses Rotate Password.)*
+1. **PC mechanical update (user runs `MuseUnleashed-Setup.exe` -> Update or Repair):**
+   - Ask the user to download the matching `MuseUnleashed-Setup.exe` (verified via `SHA256SUMS.txt` / `build-info.json` for the pinned commit) on their Windows PC and select **Update or Repair**.
+   - The installer automatically checks for active kernels, creates an external timestamped backup (`<InstallRoot>-backup-<YYYYMMDD-HHMMSS>`), preserves `MuseBridgeTray.settings.json` custom values, `Mode`, `SandboxDir`, `RootDir`, `Port`, `HasBootTask`, `jupyter/config.json`, `jupyter-password.txt`, the command history, `workspace/`, and `install-state.json`, updates repo files and Tray, and rolls back automatically on failure.
+   - *(If migrating from `MuseForWindows`, the installer migrates in place without moving the folder and preserves the existing password unless the user explicitly chooses Reset Connection Password.)*
    - *(Fallback if `.exe` is blocked by policy: `git pull --ff-only` / verified ZIP + `scripts/install-fallback.bat`.)*
 2. **Cloud workspace update (Muse applies after user confirmation):**
    - Back up existing cloud `driver.py`, `kernel.py`, `handoff.py`, `docs/`, and `skills/` into a timestamped backup folder outside the active folder.
@@ -67,7 +67,7 @@ Wait for the user's explicit confirmation before proceeding to Stage 3.
 If the bridge is already broken before updating, Muse cannot reach the PC to update it. Tell the user plainly:
 
 1. Sit at the Windows PC (a phone cannot run `.exe` installers or approve UAC).
-2. Download `MuseUnleashed-Setup.exe` from the official GitHub Rolling Release `latest` (verify `SHA256SUMS.txt`), run it, and select **Repair** or **Update**.
+2. Download `MuseUnleashed-Setup.exe` from the official GitHub Rolling Release `latest` (verify `SHA256SUMS.txt`), run it, and select **Update or Repair**.
 3. Once the Tray icon turns green, return to Muse chat so Muse can sync the cloud workspace to the same commit.
 
 ## Self-check / acceptance

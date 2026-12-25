@@ -35,7 +35,7 @@ def _check_output_headless(*args, **kwargs):
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEXT_EXTS = (".md", ".yaml", ".yml", ".py", ".ps1", ".cs", ".html", ".json", ".manifest", ".gitignore", ".gitattributes")
-SKIP_DIRS = {".git", ".freebuff", "__pycache__", "jupyter-env", "Tray", "workspace", "dist", "build"}
+SKIP_DIRS = {".git", ".freebuff", "__pycache__", "jupyter-env", "Tray", "CommandLog", "workspace", "dist", "build"}
 LEGACY_BAT = "\u555f\u52d5 MuseBridge.bat"
 
 # Dedicated UI localization tables permitted to carry Traditional Chinese strings
@@ -51,6 +51,7 @@ CORE_NO_GOOGLE_DISPATCH_FILES = {
     "docs/browser.md",
     "docs/install-steps.md",
     "docs/jupyter.md",
+    "docs/security-design-decisions.md",
     "docs/setup-muse-local.md",
     "docs/tailscale.md",
     "docs/tray.md",
@@ -425,12 +426,40 @@ def check_manifest_consistency(root, manifest, record):
         if sid != "cloud_handoff" and ('"' + sid + '"') not in targets["installer/InstallEngine.cs"]:
             errs.append("installer/InstallEngine.cs missing manifest step id '%s'" % sid)
 
+    # The Companion App is compiled in several places. A forgotten file only shows up on a user's PC.
+    sources = manifest["tray_sources"]
+    build_txt = _read_text(os.path.join(root, "scripts/build-installer.ps1"), "utf-8")
+    tray_block = build_txt.split("$trayFiles = @(")[-1].split("\n    )")[0]
+    setup_block = build_txt.split("$csFiles = @(")[-1].split("\n    )")[0]
+    fallback_block = targets["scripts/install-fallback.ps1"].split("$trayCscArgs += @(")[-1].split("\n)")[0]
+    engine_block = targets["installer/InstallEngine.cs"].split("TraySources = new string[]")[-1].split("};")[0]
+    comment_block = tray_txt.split("using System;")[0].split("/reference:")[-1]
+    copies = {
+        "scripts/build-installer.ps1 (tray)": (tray_block, sources),
+        "scripts/build-installer.ps1 (setup)": (setup_block, manifest["setup_shared_sources"]),
+        "scripts/install-fallback.ps1": (fallback_block, sources),
+        "installer/InstallEngine.cs": (engine_block, sources),
+        "MuseBridge/MuseBridgeTray.cs build comment": (comment_block, sources),
+        "docs/install-steps.md": (targets["docs/install-steps.md"], sources),
+    }
+    for where, (txt, wanted) in copies.items():
+        missing = [n for n in wanted if not re.search(r"(?<![A-Za-z])" + re.escape(n), txt)]
+        if missing:
+            errs.append("%s misses source file(s) %s" % (where, ", ".join(missing)))
+    for n in set(sources) | set(manifest["setup_shared_sources"]):
+        if not os.path.isfile(os.path.join(root, "MuseBridge", n)):
+            errs.append("MuseBridge/%s is listed in tray_sources but does not exist" % n)
+    known = set(sources)
+    for n in os.listdir(os.path.join(root, "MuseBridge")):
+        if n.endswith(".cs") and n not in known:
+            errs.append("MuseBridge/%s is not listed in tray_sources, so nothing compiles it" % n)
+
     if errs:
         record("Manifest sync", "FAIL", "; ".join(errs[:10]))
     else:
         record("Manifest sync", "PASS",
-               "specs/install-manifest.json (%d steps, %d tasks, %d firewall rules) matches docs and code"
-               % (len(manifest["steps"]), len(manifest["scheduled_tasks"]), len(manifest["firewall_rules"])))
+               "specs/install-manifest.json (%d steps, %d tasks, %d firewall rules, %d Companion App sources) matches docs and code"
+               % (len(manifest["steps"]), len(manifest["scheduled_tasks"]), len(manifest["firewall_rules"]), len(sources)))
 
 
 def check_encoding_cjk_json(root, files, record):
@@ -526,7 +555,7 @@ def check_secrets_and_personal_data(root, files, record):
                 "config.json", "password", ".settings.json", ".exe", ".log", ".pyc",
                 "models.md", "runlocalmuse.bat", "install-state.json", "install-report.json",
             )
-            forbidden_prefixes = ("MuseBridge/Tray/", "jupyter-env/", "workspace/", "dist/", "build/")
+            forbidden_prefixes = ("MuseBridge/Tray/", "MuseBridge/CommandLog/", "jupyter-env/", "workspace/", "dist/", "build/")
             for f in tracked:
                 fl = f.lower()
                 if any(f.startswith(p) for p in forbidden_prefixes):

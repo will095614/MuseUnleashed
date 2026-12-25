@@ -65,6 +65,7 @@ __pycache__/
 
 # Local runtime, virtual environment, and sandbox workspace inside MuseUnleashed
 MuseBridge/Tray/
+MuseBridge/CommandLog/
 jupyter-env/
 workspace/
 

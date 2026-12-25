@@ -11,12 +11,14 @@ Muse (Cloud — desktop app, web, or phone)
   │     Tailscale encrypted tunnel (IPv4 100.64.0.0/10 only, port 8888)
   │       └── Windows PC (<MuseUnleashed>\)
   │             ├── MuseBridge\Tray\MuseBridgeTray.exe   (internal name: MuseBridge)
-  │             │     ├── Companion App UI (Overview, Check & Repair, Connect / Pair, Logs, Guide & About)
+  │             │     ├── Companion App UI (Overview, Command History, Check & Repair, Connect Muse, Logs, Guide & About)
   │             │     ├── Pre-login --headless boot runner
   │             │     └── Per-minute --watchdog (two-strike heartbeat)
   │             ├── MuseBridge\JupyterConfig\            (isolated JUPYTER_CONFIG_DIR)
   │             │     ├── jupyter_server_config.json     (locked password hash, terminals=False, token="")
-  │             │     └── sandbox_contents.py            (blocks symlink/junction escape in sandbox)
+  │             │     ├── sandbox_contents.py            (blocks symlink/junction escape in sandbox)
+  │             │     └── command_log.py                 (records commands before they run)
+  │             ├── MuseBridge\CommandLog\               (command history, same strict ACL as JupyterConfig)
   │             └── jupyter-env\                         (isolated Python venv + JupyterLab)
   │
   └── [OPTIONAL EXTERNAL PACKS — ONLY if opted in via install-state.json]
@@ -31,6 +33,7 @@ Muse (Cloud — desktop app, web, or phone)
 - **Project name:** `MuseUnleashed` (new installs default to `C:\MuseUnleashed` for Full mode or `%USERPROFILE%\MuseUnleashed` for Sandbox mode; legacy `MuseForWindows` installs migrate in place without moving).
 - **Internal component name:** `MuseBridge` is intentionally kept for `MuseBridgeTray.exe`, `MuseBridge-Login` / `MuseBridge-Boot` / `MuseBridge-Watchdog` tasks, `MuseBridge-*` firewall rules, and `MuseBridge-Tutorial.html` so existing users migrate cleanly without breaking tasks or shortcuts.
 - **Isolated `JUPYTER_CONFIG_DIR`:** `<InstallRoot>\MuseBridge\JupyterConfig\` keeps Jupyter's password hash, disabled terminals, disabled token auth, and sandbox `SandboxContentsManager` completely separate from `%USERPROFILE%\.jupyter`.
+- **One look for both programs:** `MuseBridge\UiTheme.cs`, `UiLayout.cs`, and `UiControls.cs` hold the colors, fonts, scaling, layout, and controls. `MuseUnleashed-Setup.exe` and `MuseBridgeTray.exe` compile the same files, and `tests/test_ui_layout.py` checks every page in every language at common display scales. The logo mark is decoration only: it stands still everywhere except in the small window shown while Setup starts, and progress is always shown by a progress bar.
 
 ## Core Cloud Handoff & `install-state.json`
 
@@ -47,4 +50,5 @@ Muse (Cloud — desktop app, web, or phone)
 - **Uncertain disconnect:** `kernel.py` raises `ConnectionLostUncertainError` on mid-execution websocket drop and never automatically resends commands that may already have taken effect.
 - **Official app fallback disclosure:** If Jupyter is unreachable and Muse falls back to the official Meta Muse Windows app tools, Muse explicitly informs the user which path is used.
 - **Single-owner access:** Bridge credentials belong strictly to the installing user; shared chats/other Muse accounts never inherit kernel access.
+- **Command history:** The Jupyter server class in `command_log.py` sees every `execute_request` before the kernel does and appends it to `MuseBridge\CommandLog\`. It fails open: a recorder problem never blocks or changes a command, and the Companion App warns the user. Format and limits: [docs/jupyter.md](jupyter.md).
 - **Watchdog & Exit semantics:** Per-minute watchdog restarts a hung Tray only after two consecutive unchanged heartbeats; maintenance pauses use `watchdog_pause_until.txt` (max 15 min, never `Disable-ScheduledTask`); Tray **Exit (stop Jupyter & Tailscale)** writes `user_stopped.flag` (respected by Watchdog and Tray Fix for the current boot, and cleared automatically on reboot by `MuseBridge-Boot` / `MuseBridge-Login`).

@@ -10,7 +10,7 @@
 //
 // Build with built-in .NET Framework 4.x csc.exe (UTF-8 codepage 65001, no Visual Studio):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /codepage:65001 \
-//     /win32icon:..\assets\muse-unleashed-icon.ico \
+//     /win32manifest:MuseBridgeTray.manifest /win32icon:..\assets\muse-unleashed-icon.ico \
 //     /resource:..\assets\muse-unleashed-icon.ico,MuseBridgeTray.app-icon.ico \
 //     /resource:..\assets\muse-unleashed-icon.png,MuseBridgeTray.app-icon.png \
 //     /out:Tray\MuseBridgeTray.exe \
@@ -18,7 +18,9 @@
 //     /reference:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Drawing.dll \
 //     /reference:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Web.Extensions.dll \
 //     /reference:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\System.Management.dll \
-//     MuseBridgeTray.cs TrayStrings.cs TrayTheme.cs TrayHandoffServer.cs CompanionForm.cs
+//     MuseBridgeTray.cs TrayStrings.cs TextMask.cs UiTheme.cs UiLayout.cs UiControls.cs CommandHistory.cs \
+//     TrayHandoffServer.cs CompanionForm.cs
+// specs/install-manifest.json lists the same sources ("tray_sources"); scripts/check-docs.py compares every copy.
 
 using System;
 using System.Collections;
@@ -38,6 +40,7 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using MuseUi;
 
 namespace MuseBridgeTray
 {
@@ -559,6 +562,7 @@ namespace MuseBridgeTray
         public static readonly string BuildCommit = InitBuildCommit();
         public static readonly string JupyterExe = InitJupyterExe();
         public static readonly string JupyterConfigDir = InitJupyterConfigDir();
+        public static readonly string CommandLogDir = InitCommandLogDir();
         public static readonly string TailscaleExe = InitTailscaleExe();
         public static readonly string UserProfile = InitUserProfile();
         public static readonly int Port = InitPort();
@@ -571,6 +575,8 @@ namespace MuseBridgeTray
 
         public static string ProcessMode = "ui";
         public static string BindFailureReason = "";
+        // True when the reason is a missing configuration, which waiting for Tailscale cannot fix.
+        public static bool BindFailureNeedsSetup = false;
         public static string LastJupyterBindIp = "";
 
         static Dictionary<string, object> settingsCache;
@@ -733,6 +739,13 @@ namespace MuseBridgeTray
                 return Path.GetFullPath(Path.Combine(InstallRoot, @"MuseBridge\JupyterConfig"));
             }
             catch { return Path.Combine(InstallRoot, @"MuseBridge\JupyterConfig"); }
+        }
+
+        // command_log.py writes next to its config folder; read from the same place.
+        static string InitCommandLogDir()
+        {
+            try { return Path.Combine(Path.GetDirectoryName(Path.GetFullPath(JupyterConfigDir).TrimEnd('\\')), "CommandLog"); }
+            catch { return Path.Combine(InstallRoot, @"MuseBridge\CommandLog"); }
         }
 
         static string InitMode()
@@ -965,19 +978,8 @@ namespace MuseBridgeTray
         static readonly object logLock = new object();
         static readonly long startTimestamp = Stopwatch.GetTimestamp();
         static readonly Dictionary<string, int> logWriteCounts = new Dictionary<string, int>();
-        static readonly Regex secretMaskRe = new Regex(
-            @"(?i)((?:hashed_password|password|passwd|token|api[_-]?key|secret|authorization|bearer)[""']?\s*[=:]\s*[""']?)([^\s""'&;,\}]+)",
-            RegexOptions.Compiled);
-        static readonly Regex hashMaskRe = new Regex(
-            @"(?i)(?:argon2:)?\$argon2(?:id|i|d)\$[^\s""'&;\}]+",
-            RegexOptions.Compiled);
 
-        public static string MaskSecrets(string text)
-        {
-            if (string.IsNullOrEmpty(text)) return text;
-            string s = hashMaskRe.Replace(text, "argon2:***");
-            return secretMaskRe.Replace(s, "$1***");
-        }
+        public static string MaskSecrets(string text) { return TextMask.Mask(text); }
 
         public static double NowSec()
         {
@@ -1185,7 +1187,8 @@ namespace MuseBridgeTray
             }
         }
 
-        public static int RunCaptureStreamsWithExitCode(string exe, string args, int timeoutMs, out string stdout, out string stderr)
+        // onProgress is for check-all.py, which reports "PROGRESS 2/6" lines when it is asked to.
+        public static int RunCaptureStreamsWithExitCode(string exe, string args, int timeoutMs, out string stdout, out string stderr, Action<int, int> onProgress = null)
         {
             stdout = "";
             stderr = "";
@@ -1198,6 +1201,7 @@ namespace MuseBridgeTray
                 psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
                 psi.StandardErrorEncoding = Encoding.UTF8;
+                if (onProgress != null) psi.EnvironmentVariables["MUSE_CHECK_PROGRESS"] = "1";
                 StringBuilder outSb = new StringBuilder();
                 StringBuilder errSb = new StringBuilder();
                 int rc = -1;
@@ -1207,7 +1211,12 @@ namespace MuseBridgeTray
                     p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
                     { if (e.Data != null) { lock (outSb) outSb.AppendLine(e.Data); } };
                     p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
-                    { if (e.Data != null) { lock (errSb) errSb.AppendLine(e.Data); } };
+                    {
+                        if (e.Data == null) return;
+                        Match step = onProgress != null ? Regex.Match(e.Data, @"^PROGRESS (\d{1,3})/(\d{1,3})$") : Match.Empty;
+                        if (step.Success) onProgress(int.Parse(step.Groups[1].Value), int.Parse(step.Groups[2].Value));
+                        else lock (errSb) errSb.AppendLine(e.Data);
+                    };
                     p.Start();
                     p.BeginOutputReadLine();
                     p.BeginErrorReadLine();
@@ -1763,6 +1772,7 @@ namespace MuseBridgeTray
             RotateLog("jupyter.log", 5 * 1024 * 1024);
 
             string bindIp = GetBindIp();
+            BindFailureNeedsSetup = false;
             if (string.IsNullOrEmpty(bindIp))
             {
                 BindFailureReason = "Could not determine Tailscale IPv4 address (100.64.0.0/10); refusing to fall back to 0.0.0.0.";
@@ -1804,7 +1814,8 @@ namespace MuseBridgeTray
             }
             else if (Sandbox || SettingsSchemaVersion >= 2)
             {
-                BindFailureReason = "Isolated JupyterConfig missing (" + JupyterConfigDir + "); refusing to fall back to profile config (fail-closed). Re-run MuseUnleashed-Setup.exe -> Repair.";
+                BindFailureNeedsSetup = true;
+                BindFailureReason = "Isolated JupyterConfig missing (" + JupyterConfigDir + "); refusing to fall back to profile config (fail-closed). Re-run MuseUnleashed-Setup.exe -> Update or Repair.";
                 Log(logFile, "ERROR: " + BindFailureReason);
                 return null;
             }
@@ -2118,16 +2129,6 @@ namespace MuseBridgeTray
         Control uiMarshaler;
         EventWaitHandle showWindowEvent;
         ToolStripMenuItem statusItem;
-        ToolStripMenuItem openAppItem;
-        ToolStripMenuItem fixItem;
-        ToolStripMenuItem connectMuseItem;
-        ToolStripMenuItem statusLogsItem;
-        ToolStripMenuItem restartJupyterItem;
-        ToolStripMenuItem restartTsItem;
-        ToolStripMenuItem adminConsoleItem;
-        ToolStripMenuItem langMenu;
-        ToolStripMenuItem aboutItem;
-        ToolStripMenuItem exitItem;
         System.Windows.Forms.Timer timer;
 
         volatile Process jupyterProc;
@@ -2142,6 +2143,7 @@ namespace MuseBridgeTray
         readonly bool settingsInvalid = !Core.SettingsValid;
 
         int tsRestartActive = 0;
+        int restartCheckActive = 0;
         int seqActive = 0;
         volatile bool monListening = false;
         volatile bool monPortConflict = false;
@@ -2165,16 +2167,16 @@ namespace MuseBridgeTray
 
         CompanionForm companionForm;
 
-        static readonly Icon iconGreen = TrayPalette.CreateStatusTrayIcon("running");
-        static readonly Icon iconGold = TrayPalette.CreateStatusTrayIcon("warning");
-        static readonly Icon iconRed = TrayPalette.CreateStatusTrayIcon("error");
-        static readonly Icon iconGray = TrayPalette.CreateStatusTrayIcon("stopped");
+        static readonly Icon iconGreen = UiLogo.CreateTrayIcon("running");
+        static readonly Icon iconGold = UiLogo.CreateTrayIcon("warning");
+        static readonly Icon iconRed = UiLogo.CreateTrayIcon("error");
+        static readonly Icon iconGray = UiLogo.CreateTrayIcon("stopped");
 
         static Icon IconFor(string state)
         {
             if (state == "running") return iconGreen;
             if (state == "crashed" || state == "conflict" || state == "attention" ||
-                state == "bindfailed" || state == "sandboxelevated" || state == "settingserror") return iconRed;
+                state == "sandboxelevated" || state == "settingserror") return iconRed;
             if (state == "stopped") return iconGray;
             return iconGold;
         }
@@ -2204,9 +2206,9 @@ namespace MuseBridgeTray
             // Left-click or double-click opens the Companion App (Open JupyterLab stays removed).
             tray.MouseClick += delegate(object s, MouseEventArgs me)
             {
-                if (me.Button == MouseButtons.Left) OpenCompanionTab(-1);
+                if (me.Button == MouseButtons.Left) OpenCompanionTab(CompanionTab.Current);
             };
-            tray.DoubleClick += delegate { OpenCompanionTab(-1); };
+            tray.DoubleClick += delegate { OpenCompanionTab(CompanionTab.Current); };
 
             BuildContextMenu();
 
@@ -2229,7 +2231,7 @@ namespace MuseBridgeTray
 
             if (showInitially)
             {
-                SafeUiBeginInvoke(delegate { OpenCompanionTab(0); });
+                SafeUiBeginInvoke(delegate { OpenCompanionTab(CompanionTab.Overview); });
             }
 
             if (startupBlocked)
@@ -2262,71 +2264,73 @@ namespace MuseBridgeTray
                     if (ev.WaitOne(1000))
                     {
                         if (exiting) break;
-                        SafeUiBeginInvoke(delegate { OpenCompanionTab(-1); });
+                        SafeUiBeginInvoke(delegate { OpenCompanionTab(CompanionTab.Current); });
                     }
                 }
                 catch { break; }
             }
         }
 
+        ToolStripMenuItem AddMenuItem(ContextMenuStrip menu, string key, Action onClick)
+        {
+            ToolStripMenuItem item = new ToolStripMenuItem(MenuText(TrayStrings.T(key)), null, delegate { onClick(); });
+            menu.Items.Add(item);
+            return item;
+        }
+
+        // A single & in a menu marks a shortcut letter and is not shown.
+        static string MenuText(string text) { return text.Replace("&", "&&"); }
+
         void BuildContextMenu()
         {
             ContextMenuStrip menu = new ContextMenuStrip();
-            statusItem = new ToolStripMenuItem(TrayStrings.T("MenuStatusPrefix") + TrayStrings.T("StateStarting"));
+            statusItem = AddMenuItem(menu, "MenuStatusPrefix", delegate { });
+            statusItem.Text = MenuText(TrayStrings.T("MenuStatusPrefix") + (lastText.Length > 0 ? lastText : TrayStrings.T("StateStarting")));
             statusItem.Enabled = false;
-            openAppItem = new ToolStripMenuItem(TrayStrings.T("MenuOpenApp"), null, delegate { OpenCompanionTab(0); });
-            openAppItem.Font = new Font(openAppItem.Font, FontStyle.Bold);
-            fixItem = new ToolStripMenuItem(TrayStrings.T("MenuFixBridge"), null, delegate { OpenCompanionTab(1); });
-            connectMuseItem = new ToolStripMenuItem(TrayStrings.T("MenuConnectMuse"), null, delegate { OpenCompanionTab(2); });
-            statusLogsItem = new ToolStripMenuItem(TrayStrings.T("MenuStatusLogs"), null, delegate { OpenCompanionTab(3); });
-            restartJupyterItem = new ToolStripMenuItem(TrayStrings.T("MenuRestartJupyter"), null, delegate { RestartJupyterWithCheck(); });
-            restartTsItem = new ToolStripMenuItem(TrayStrings.T("MenuRestartTailscale"), null, delegate { RestartTailscaleService(); });
-            adminConsoleItem = new ToolStripMenuItem(TrayStrings.T("MenuOpenAdmin"), null, delegate { OpenAdminConsole(); });
+            menu.Items.Add(new ToolStripSeparator());
+            ToolStripMenuItem open = AddMenuItem(menu, "MenuOpenApp", delegate { OpenCompanionTab(CompanionTab.Overview); });
+            AddMenuItem(menu, "MenuCommands", delegate { OpenCompanionTab(CompanionTab.Commands); });
+            AddMenuItem(menu, "MenuCheck", delegate { OpenCompanionTab(CompanionTab.Check); });
+            AddMenuItem(menu, "MenuConnect", delegate { OpenCompanionTab(CompanionTab.Connect); });
+            AddMenuItem(menu, "MenuLogs", delegate { OpenCompanionTab(CompanionTab.Logs); });
+            menu.Items.Add(new ToolStripSeparator());
+            AddMenuItem(menu, "MenuRestartJupyter", RestartJupyterWithCheck);
+            AddMenuItem(menu, "MenuRestartTailscale", RestartTailscaleService);
+            AddMenuItem(menu, "MenuOpenAdmin", OpenAdminConsole);
+            menu.Items.Add(new ToolStripSeparator());
+            ToolStripMenuItem languages = AddMenuItem(menu, "MenuLanguage", delegate { });
+            foreach (string code in TrayStrings.Languages)
+            {
+                string lang = code;
+                languages.DropDownItems.Add(new ToolStripMenuItem(TrayStrings.NameOf(lang), null, delegate { SwitchLanguage(lang); }));
+            }
+            AddMenuItem(menu, "MenuAbout", delegate { OpenCompanionTab(CompanionTab.Guide); });
+            menu.Items.Add(new ToolStripSeparator());
+            AddMenuItem(menu, "MenuExit", ExitApp);
 
-            langMenu = new ToolStripMenuItem(TrayStrings.T("MenuLanguage"));
-            ToolStripMenuItem langEn = new ToolStripMenuItem("English", null, delegate { SwitchLanguage("en"); });
-            ToolStripMenuItem langZh = new ToolStripMenuItem("\u7e41\u9ad4\u4e2d\u6587 (Traditional Chinese)", null, delegate { SwitchLanguage("zh-TW"); });
-            langMenu.DropDownItems.Add(langEn);
-            langMenu.DropDownItems.Add(langZh);
-
-            aboutItem = new ToolStripMenuItem(TrayStrings.T("MenuAbout"), null, delegate { OpenCompanionTab(4); });
-            exitItem = new ToolStripMenuItem(TrayStrings.T("MenuExit"), null, delegate { ExitApp(); });
-
-            menu.Items.Add(statusItem);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(openAppItem);
-            menu.Items.Add(fixItem);
-            menu.Items.Add(connectMuseItem);
-            menu.Items.Add(statusLogsItem);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(restartJupyterItem);
-            menu.Items.Add(restartTsItem);
-            menu.Items.Add(adminConsoleItem);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(langMenu);
-            menu.Items.Add(aboutItem);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(exitItem);
+            UiMenuRenderer.Style(menu);
+            open.Font = UiFonts.Get(UiFont.BodyStrong);
+            for (int i = 0; i < TrayStrings.Languages.Length; i++)
+            {
+                bool now = TrayStrings.Languages[i] == TrayStrings.CurrentLang;
+                languages.DropDownItems[i].Font = UiFonts.GetFor(now ? UiFont.BodyStrong : UiFont.Body, TrayStrings.Languages[i]);
+            }
             tray.ContextMenuStrip = menu;
         }
 
         void SwitchLanguage(string lang)
         {
             Core.SaveLanguageSetting(lang);
-            openAppItem.Text = TrayStrings.T("MenuOpenApp");
-            statusLogsItem.Text = TrayStrings.T("MenuStatusLogs");
-            fixItem.Text = TrayStrings.T("MenuFixBridge");
-            connectMuseItem.Text = TrayStrings.T("MenuConnectMuse");
-            restartJupyterItem.Text = TrayStrings.T("MenuRestartJupyter");
-            restartTsItem.Text = TrayStrings.T("MenuRestartTailscale");
-            adminConsoleItem.Text = TrayStrings.T("MenuOpenAdmin");
-            langMenu.Text = TrayStrings.T("MenuLanguage");
-            aboutItem.Text = TrayStrings.T("MenuAbout");
-            exitItem.Text = TrayStrings.T("MenuExit");
             lastText = "";
-            if (companionForm != null && !companionForm.IsDisposed)
-                companionForm.ApplyLocalization();
-            try { OnTickInner(); } catch { }
+            if (companionForm != null && !companionForm.IsDisposed) companionForm.ApplyLocalization();
+            // The click may come from this very menu, so replace it only after the click is finished.
+            SafeUiBeginInvoke(delegate
+            {
+                ContextMenuStrip old = tray.ContextMenuStrip;
+                BuildContextMenu();
+                if (old != null) old.Dispose();
+                try { OnTickInner(); } catch { }
+            });
         }
 
         void OpenCompanionTab(int tabIndex)
@@ -2424,16 +2428,16 @@ namespace MuseBridgeTray
                 if (settingsInvalid)
                 {
                     MessageBox.Show(
-                        TrayStrings.F("SettingsErrBody", Core.SettingsError),
-                        TrayStrings.T("SettingsErrTitle"),
+                        TrayStrings.F("OvSettingsBody", Core.MaskSecrets(Core.SettingsError)),
+                        TrayStrings.T("OvSettingsTitle"),
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Error);
                 }
                 else
                 {
                     MessageBox.Show(
-                        TrayStrings.T("AlertSandboxElevBody"),
-                        TrayStrings.T("SandboxErrTitle"),
+                        TrayStrings.T("OvSandboxBody"),
+                        TrayStrings.T("OvSandboxTitle"),
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Error);
                 }
@@ -2482,7 +2486,7 @@ namespace MuseBridgeTray
             {
                 string tip = TrayStrings.T("AppName") + ": " + text;
                 tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
-                statusItem.Text = TrayStrings.T("MenuStatusPrefix") + text;
+                statusItem.Text = MenuText(TrayStrings.T("MenuStatusPrefix") + text);
             }
             lastState = state;
             lastText = text;
@@ -2605,18 +2609,27 @@ namespace MuseBridgeTray
         {
             if (exiting || Core.IsUserStopped()) return;
             if (startupBlocked) { ShowStartupBlockedDialog(); return; }
-            int busyKernels = Core.QueryBusyKernelCount();
-            if (busyKernels > 0)
+            // Counting starts a program and can take seconds, so the window must not wait for it.
+            if (Interlocked.CompareExchange(ref restartCheckActive, 1, 0) != 0) return;
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                DialogResult ans = MessageBox.Show(
-                    TrayStrings.F("RestartActiveWarnBody", busyKernels),
-                    TrayStrings.T("RestartActiveWarnTitle"),
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2);
-                if (ans != DialogResult.Yes) return;
-            }
-            RestartJupyterImmediate();
+                int busyKernels = Core.QueryBusyKernelCount();
+                SafeUiBeginInvoke(delegate
+                {
+                    try
+                    {
+                        if (exiting) return;
+                        if (busyKernels > 0 && MessageBox.Show(
+                            TrayStrings.F("RestartActiveBody", busyKernels),
+                            TrayStrings.T("RestartActiveTitle"),
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Warning,
+                            MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                        RestartJupyterImmediate();
+                    }
+                    finally { Interlocked.Exchange(ref restartCheckActive, 0); }
+                });
+            });
         }
 
         void RestartJupyterImmediate()
@@ -2711,7 +2724,8 @@ namespace MuseBridgeTray
                     else
                     {
                         tailscaleOk = false;
-                        ShowBalloon(TrayStrings.T("AppName"), "Tailscale not online yet (" + Core.GetBackendState(json) + ")", 5000);
+                        Core.Log(LogFile, "Tailscale not online after service restart (" + Core.GetBackendState(json) + ")");
+                        ShowBalloon(TrayStrings.T("AppName"), TrayStrings.T("TsNotOnline"), 5000);
                     }
                 }
                 finally { Interlocked.Exchange(ref tsRestartActive, 0); }
@@ -2917,7 +2931,8 @@ namespace MuseBridgeTray
             if (!desiredRunning) { SetState("stopped", TrayStrings.T("StateStopped"), false); return; }
             if (bindFailed)
             {
-                SetState("bindfailed", TrayStrings.T("StateBindFailed"), true);
+                if (Core.BindFailureNeedsSetup) SetState("settingserror", TrayStrings.T("StateSettingsError"), true);
+                else SetState("bindfailed", TrayStrings.T("StateBindFailed"), true);
                 if (Core.NowSec() - lastBindRetrySec > 60)
                 {
                     lastBindRetrySec = Core.NowSec();

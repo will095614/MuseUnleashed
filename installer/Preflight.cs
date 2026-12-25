@@ -467,6 +467,7 @@ namespace MuseUnleashedSetup
         public int ExistingPort = 8888;
         public bool ExistingHasBootTask = true;
         public bool ExistingUserStopped = false;
+        public bool ExistingSettingsCorrupt = false;
         public bool InterruptedJournalFound = false;
         public bool InterruptedCheckpointFound = false;
         public bool InterruptedCheckpointCorrupt = false;
@@ -632,8 +633,12 @@ namespace MuseUnleashedSetup
             return null;
         }
 
-        public static PreflightReport Run()
+        public const int RunSteps = 4;
+
+        // onStep hears how many of the RunSteps are done.
+        public static PreflightReport Run(Action<int> onStep = null)
         {
+            if (onStep == null) onStep = delegate { };
             PreflightReport r = new PreflightReport();
             r.OsDescription = Environment.OSVersion.VersionString;
             r.Architecture = DetectNativeArchitecture();
@@ -676,6 +681,8 @@ namespace MuseUnleashedSetup
             }
             catch { }
 
+            onStep(1);
+
             // Official Meta Muse Windows app detection (INFORMATIONAL ONLY — never blocks!)
             try
             {
@@ -696,6 +703,8 @@ namespace MuseUnleashedSetup
             }
             catch { }
 
+            onStep(2);
+
             // Existing install detection (MuseUnleashed or legacy MuseForWindows)
             DetectExistingInstall(r);
 
@@ -704,6 +713,7 @@ namespace MuseUnleashedSetup
 
             // Port 8888 check
             DetectPort8888(r);
+            onStep(3);
 
             // PowerShell Group Policy ExecutionPolicy check
             try
@@ -942,6 +952,7 @@ namespace MuseUnleashedSetup
             }
             catch
             {
+                r.ExistingSettingsCorrupt = true;
                 r.Warnings.Add("Existing MuseBridgeTray.settings.json is unreadable or corrupted; Repair will rebuild it safely.");
             }
         }
@@ -1030,16 +1041,16 @@ namespace MuseUnleashedSetup
             catch { }
         }
 
-        public static string ValidateInstallPaths(string installRoot, string mode, string sandboxDir, string userProfile)
+        // Checks the chosen folders. Returns "" when they are fine, otherwise the end of a UiStrings key
+        // ("Path_" + result); detail is the text that belongs into that message.
+        internal static string CheckInstallPaths(string installRoot, string mode, string sandboxDir, string userProfile, out string detail)
         {
-            if (string.IsNullOrWhiteSpace(installRoot))
-                return "Install folder path cannot be empty.";
+            detail = "";
+            if (string.IsNullOrWhiteSpace(installRoot)) return "InstallEmpty";
             string fullRoot;
             try { fullRoot = Path.GetFullPath(installRoot.Trim()).TrimEnd('\\'); }
-            catch (Exception ex) { return "Invalid install folder path: " + ex.Message; }
-
-            if (fullRoot.Length <= 3) // e.g. "C:" or "C:\"
-                return "Install folder cannot be a drive root (" + fullRoot + "). Choose a dedicated subfolder such as C:\\MuseUnleashed.";
+            catch (Exception ex) { detail = ex.Message; return "InstallInvalid"; }
+            if (fullRoot.Length <= 3) return "InstallDriveRoot"; // e.g. "C:" or "C:\"
 
             string[] bannedPrefixes = new string[] {
                 Environment.GetFolderPath(Environment.SpecialFolder.Windows),
@@ -1054,29 +1065,38 @@ namespace MuseUnleashedSetup
                 string norm = Path.GetFullPath(bp).TrimEnd('\\');
                 if (fullRoot.Equals(norm, StringComparison.OrdinalIgnoreCase) ||
                     fullRoot.StartsWith(norm + "\\", StringComparison.OrdinalIgnoreCase))
-                    return "Unsafe install path (" + fullRoot + "): cannot install inside system or public shared folder " + norm + ".";
+                {
+                    detail = norm;
+                    return "InstallSystem";
+                }
             }
             if (!string.IsNullOrEmpty(userProfile) &&
                 fullRoot.Equals(Path.GetFullPath(userProfile).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
-                return "Install folder cannot be your user profile root directly; use a dedicated subfolder such as " + Path.Combine(userProfile, "MuseUnleashed") + ".";
+            {
+                detail = Path.Combine(userProfile, "MuseUnleashed");
+                return "InstallProfile";
+            }
 
             if (string.Equals(mode, "sandbox", StringComparison.OrdinalIgnoreCase))
             {
-                if (string.IsNullOrWhiteSpace(sandboxDir))
-                    return "SandboxDir cannot be empty in sandbox mode.";
+                if (string.IsNullOrWhiteSpace(sandboxDir)) return "WorkspaceEmpty";
                 string fullSb;
                 try { fullSb = Path.GetFullPath(sandboxDir.Trim()).TrimEnd('\\'); }
-                catch (Exception ex) { return "Invalid SandboxDir path: " + ex.Message; }
-                if (fullSb.Length <= 3)
-                    return "SandboxDir cannot be a drive root.";
-
-                string trayDir = Path.Combine(fullRoot, @"MuseBridge\Tray");
-                string cfgDir = Path.Combine(fullRoot, @"MuseBridge\JupyterConfig");
-                if (IsSameOrParent(fullSb, trayDir) || IsSameOrParent(fullSb, cfgDir))
-                    return "Unsafe SandboxDir: SandboxDir must NOT contain MuseBridge\\Tray (password file and settings) or MuseBridge\\JupyterConfig.";
+                catch (Exception ex) { detail = ex.Message; return "WorkspaceInvalid"; }
+                if (fullSb.Length <= 3) return "WorkspaceDriveRoot";
+                // Muse can browse the workspace, so it must not reach the password file, the settings, or the command history.
+                foreach (string dir in new string[] { "Tray", "JupyterConfig", "CommandLog" })
+                    if (IsSameOrParent(fullSb, Path.Combine(fullRoot, "MuseBridge", dir))) return "WorkspaceUnsafe";
             }
-
             return "";
+        }
+
+        // The same check as an English sentence, for logs and reports.
+        public static string ValidateInstallPaths(string installRoot, string mode, string sandboxDir, string userProfile)
+        {
+            string detail;
+            string problem = CheckInstallPaths(installRoot, mode, sandboxDir, userProfile, out detail);
+            return problem.Length == 0 ? "" : string.Format(UiStrings.TextFor("en", "Path_" + problem), detail);
         }
 
         static bool IsSameOrParent(string parentCandidate, string childPath)
@@ -1193,7 +1213,8 @@ namespace MuseUnleashedSetup
             string installRoot,
             bool isLegacy,
             bool userStopped,
-            string targetCommit)
+            string targetCommit,
+            Action<int, int> onProgress = null)
         {
             string installedCommit = "";
             if (!string.IsNullOrWhiteSpace(installRoot))
@@ -1235,9 +1256,16 @@ namespace MuseUnleashedSetup
                 psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
                 psi.StandardErrorEncoding = Encoding.UTF8;
+                psi.EnvironmentVariables["MUSE_CHECK_PROGRESS"] = "1";
+                // An older installation does not report its steps, so it counts as one long step.
+                if (onProgress != null) onProgress(0, File.ReadAllText(checkScript).Contains("MUSE_CHECK_PROGRESS") ? 6 : 1);
                 using (Process p = Process.Start(psi))
                 {
-                    p.ErrorDataReceived += delegate { };
+                    p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        System.Text.RegularExpressions.Match step = System.Text.RegularExpressions.Regex.Match(e.Data ?? "", @"^PROGRESS (\d{1,3})/(\d{1,3})$");
+                        if (step.Success && onProgress != null) onProgress(int.Parse(step.Groups[1].Value), int.Parse(step.Groups[2].Value));
+                    };
                     p.BeginErrorReadLine();
                     string outText = p.StandardOutput.ReadToEnd();
                     if (!p.WaitForExit(25000))

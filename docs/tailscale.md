@@ -41,9 +41,9 @@ Setup creates three inbound rules for port `8888` **before** Jupyter listens:
 
 Jupyter binds strictly to the Tailscale IPv4 address it started with. If your PC's Tailscale IP or MagicDNS name changes:
 
-1. Check the new IP on the PC (`tailscale ip -4` or Tray **Bridge Status / Logs**).
-2. Update `host` in PC `<InstallRoot>\jupyter\config.json` (or run `MuseUnleashed-Setup.exe` -> **Repair**) and update cloud `jupyter/config.json` via `driver.update_config_host("<new-tailscale-ip>")`.
-3. Right-click Tray -> **Restart Jupyter** so Jupyter rebinds to the new IP, then run Tray **Fix bridge** (`scripts/check-all.py`).
+1. Check the new IP on the PC (`tailscale ip -4` or the Companion App's **Overview** tab).
+2. Update `host` in PC `<InstallRoot>\jupyter\config.json` (or run `MuseUnleashed-Setup.exe` -> **Update or Repair**) and update cloud `jupyter/config.json` via `driver.update_config_host("<new-tailscale-ip>")`.
+3. Right-click Tray -> **Restart Jupyter** so Jupyter rebinds to the new IP, then run Tray **Check & Repair** (`scripts/check-all.py`).
 
 ## Tunnel drops, sleep, and expired keys
 
