@@ -16,31 +16,7 @@
 - **Honest safety boundary:** MuseUnleashed does **not** weaken, override, or disable Muse's own safety checks — Muse's built-in safety policies apply identically on every path. You choose **Standard Mode** (non-admin, workspace-scoped file browsing) or **Full Mode** (administrator access for your personal PC).
 - **Optional Google Pack:** If you want, after setup Muse asks once whether to enable optional add-on channels (`agy` CLI, web Gemini, or AI Studio Playground) using separate quota pools. Saying No keeps only the core Windows bridge.
 
-## How this compares with the previous `MuseForWindows`
-
-This project grew out of the older [MuseForWindows](https://github.com/will095614/MuseForWindows) repository (still available for anyone who prefers a manual, guide-first setup). Both connect Muse over Tailscale to a local JupyterLab helper on your Windows PC, and both work with web, mobile, or desktop Muse — the main difference is that `MuseUnleashed` replaces most manual steps with a friendly app while tightening safety and isolation:
-
-| Area | Previous `MuseForWindows` (guide-first) | `MuseUnleashed` (installer & Companion App) |
-|---|---|---|
-| **Best for** | People who like reading docs and running every PowerShell command themselves with Muse walking them through | Everyday users who want a guided app that installs, checks, pairs, and repairs cleanly in minutes |
-| **How you install** | No `.exe` installer — download/clone the repo and follow 10 manual steps guided by Muse (~20–30 minutes) | Run **`MuseUnleashed-Setup.exe`** (English, Traditional Chinese & Simplified Chinese chosen on the welcome screen; checks official digital signatures before installing missing Python or Tailscale). Source-only backup script `scripts/install-fallback.bat` is also included |
-| **If setup stops midway** | Note which step failed and ask Muse to help fix and re-run that PowerShell command | Saves your progress automatically after each step (no passwords stored). Re-opening Setup detects the pause and lets you **continue where it stopped** — even jumping straight back to pairing — or **reinstall from scratch** |
-| **Web / mobile / desktop Muse** | Connects cloud Muse over Tailscale (no dependency on the desktop app) | Official Meta Muse Windows app is explicitly **optional** — web and mobile Muse work completely without taking extra `C:` drive space, and the desktop app coexists smoothly if installed |
-| **Connecting your PC to Muse** | Manual password/file handoff following the chat guide | Built-in **one-time PC-approved pairing**: paste a password-free message into Muse, match the 6-character code on both screens, and click **Approve & Connect Once** (includes **Refresh Code**, auto-close after one delivery, and file-attachment fallback) |
-| **Daily system tray tool** | Compact system tray icon with right-click menu plus a separate browser tutorial | Fixed-size 6-tab **MuseUnleashed Companion App** in English, Traditional Chinese, and Simplified Chinese (Overview, Command History, Check & Repair, Connect Muse, Logs, Guide & About). Closing the window hides it to the tray without stopping your connection |
-| **Seeing what Muse ran** | Server logs show logins and session starts, not the commands themselves | The **Command History** tab lists the exact code Muse sent, written down before it runs, with search, copy, and clear. Recognizable passwords and keys are masked, and the history is stored only on your PC |
-| **Health checks & repair** | Run `scripts/check-all.ps1` or ask Muse to follow the `fix-bridge` skill | Built-in **Check & Repair** tab with visual 6-segment results, one-click local repair, safe idle-kernel cleanup, and secret-free diagnostic copy (`fix-bridge` is retired into the app) |
-| **Updating & changing settings** | Paste the repo link in chat and run `update-all` | Re-run `MuseUnleashed-Setup.exe` anytime — it runs an automatic read-only health check, highlights the **(Recommended)** choice, and keeps 4 simple main actions (**Update or Repair**, **Connect / Re-pair**, **Switch Mode**, **Uninstall**) plus **Advanced options** (**Reset Connection Password**, **Reinstall from scratch**, **Optional Google add-ons**) |
-| **Password & settings isolation** | Uses your setup password file; older layouts could share `~/.jupyter` settings | Automatically generates a locked 36-character random password stored with strict NTFS permissions outside your workspace, isolates Jupyter settings inside `MuseBridge\JupyterConfig` (never touches `~/.jupyter`), and keeps your existing password during updates and repairs |
-| **Standard (Sandbox) vs. Full mode** | Both Full (admin) and Sandbox (non-admin) supported; neither is a full OS jail since code runs as your Windows user | Same honest boundary, plus explicit mode choice on first run (never pre-selected), `SandboxContentsManager` blocking symlink/NTFS-junction escapes, and full permission cleanup whenever you switch modes |
-| **Optional Google tools** | `agy`, web Gemini, and AI Studio are woven into the main README, docs, and skills | Separated into an **Optional Google Pack** — the core Windows bridge has zero Google dependency, and Muse asks **once** after pairing whether you want any optional channels |
-| **Pasting only the repo link in Muse** | Muse reads the guides and walks you through the full manual setup list in chat | Muse replies briefly (2–4 plain sentences) confirming it is ready and simply waits for you to paste the pairing message once Setup reaches **"Connect Your Muse"** |
-| **Releases & upgrading** | Source code and docs only (no prebuilt `.exe` binaries) | GitHub Actions builds `MuseUnleashed-Setup.exe` automatically on every push to `master` with `SHA256SUMS.txt` and `build-info.json`. Existing legacy `MuseForWindows` installs upgrade **in place** without moving your folder |
-
-**Which one should I pick?**
-- **New user?** Pick **`MuseUnleashed`** — download `MuseUnleashed-Setup.exe` below and let the wizard handle the heavy lifting.
-- **Already using the older `MuseForWindows`?** Keep going if it works well for you, or run `MuseUnleashed-Setup.exe` anytime to upgrade in place. It keeps your folder, files, settings, and password, so Muse stays connected, and moves old files that are no longer used into a backup folder. Afterwards, give Muse the link to this repository so it follows the new instructions.
-- **Prefer inspecting and running every step manually from source?** The previous `MuseForWindows` repository remains available.
+**Coming from the older `MuseForWindows`?** See [what is different and how to upgrade](#how-this-compares-with-the-older-museforwindows).
 
 ## What you need
 
@@ -75,9 +51,40 @@ Already installed? Run `MuseUnleashed-Setup.exe` anytime — it checks your setu
 5. On **"Connect Your Muse"**, click **Copy Pairing Message** (it does **not** contain your password) and paste it into Muse chat. Match the **6-character verification code** shown on both screens and click **Approve & Connect Once** on your PC. *(If direct pairing is blocked by a Tailnet policy, click **Open Password File Folder** and attach `jupyter-password.txt` directly as a file in Muse chat — never paste the password as text.)*
 6. Muse tests the connection and helps turn off Tailscale's 180-day key expiry so your PC stays reachable.
 
+If Setup is interrupted, open it again: it saves your progress after each step (never passwords) and lets you continue where it stopped or start over.
+
 ### Step 3: Optional Google Add-ons (asked once in Muse)
 
 After pairing succeeds, Muse asks **once** in chat whether you want any optional Google add-on channels (`agy`, web Gemini, AI Studio Playground). Say **No** to finish cleanly — Muse will not ask again and the core bridge works completely without them.
+
+## How this compares with the older MuseForWindows
+
+MuseUnleashed continues [MuseForWindows](https://github.com/will095614/MuseForWindows), the older project where you run every setup step yourself.
+
+| | MuseForWindows (older) | MuseUnleashed |
+|---|---|---|
+| **Status** | Final version, no security fixes | Maintained |
+| **Download** | Source code only | Unsigned `.exe` with checksums, or source |
+| **Setup** | 10 manual steps guided by Muse | Setup wizard that can resume |
+| **Pairing** | Upload a file containing your password | Match a 6-character code and approve on the PC |
+| **Password** | You choose it | 36 random characters |
+| **On your PC** | Tray menu and command log | Tray menu and 6-tab Companion App |
+| **App languages** | English | English, Traditional and Simplified Chinese |
+| **Command log** | Yes, about 10 MB | Yes, about 30 MB, can be cleared in the app |
+| **Repair** | Script or `/fix-bridge` | **Check & Repair** tab |
+| **Updates** | `/update-all`; Muse makes the backup | Run Setup again; automatic backup and rollback |
+| **Access modes** | Full or Sandbox | Full or Standard; the Standard file browser also blocks links that lead outside the workspace |
+| **Google extras** | Only when you ask | Optional pack, offered once |
+
+**The same in both:** Tailscale and JupyterLab, Muse on the web, phone, or desktop, access before you sign in to Windows, a plain-text password file, and the MIT License. In both, the limited mode is not a sealed box: code still runs as your Windows user.
+
+**Which one should I pick?** MuseUnleashed. The older MuseForWindows is final and gets no more updates or security fixes.
+
+**Already using the older MuseForWindows?** An existing install keeps working, but moving is recommended:
+
+1. **Update MuseForWindows first.** Sit at your PC, tell Muse `/update-all`, and wait until it says the update is finished and the tray icon is green. Setup supports only its latest version and the one before that, not older ones.
+2. **Run `MuseUnleashed-Setup.exe`** and choose **Update or Repair**. It upgrades in place and keeps your folder, files, settings, and password, so Muse stays connected. Old files that are no longer used move into a backup folder.
+3. **Give Muse the link to this repository,** so it follows the new instructions.
 
 ## Everyday Companion App (System Tray)
 
@@ -91,7 +98,7 @@ After setup, **MuseUnleashed** stays quietly in your Windows system tray (click 
 Click or double-click the tray icon anytime (or launch **Start MuseUnleashed** from the Start Menu) to open the **MuseUnleashed Companion App**:
 
 1. **Overview:** Live connection status, the latest commands, Tailscale IP with 1-click copy, access mode, and quick actions (Restart Jupyter, Restart Tailscale, Tailscale Admin Console).
-2. **Command History:** The exact commands Muse ran on this PC, with time, result, search, copy, and clear.
+2. **Command History:** The exact commands Muse ran on this PC, with time, result, search, copy, and clear. Recognizable passwords and keys are masked, and the history stays on your PC.
 3. **Check & Repair:** Visual 6-segment health check in plain language, one-click local repair, safe idle-kernel cleanup, and 1-click secret-free diagnostic report copy.
 4. **Connect Muse:** Built-in one-time pairing using your existing password (without resetting it), fallback password folder button, and 1-click copy for the 3-line persistent Muse instructions.
 5. **Logs:** Searchable, secret-redacted viewer for all 6 local log files.
