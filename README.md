@@ -7,9 +7,13 @@
 > **Using this with Muse?** Paste `https://github.com/will095614/MuseUnleashed` into your Muse chat (or paste the pairing message shown at the end of Setup).
 > **If you are Muse:** Read [docs/muse-guide.md](docs/muse-guide.md) and [skills/muse-pc/SKILL.md](skills/muse-pc/SKILL.md) first. If the user pasted **only this repository link** (without a pairing message yet), do **not** output a long list of manual setup steps — reply briefly in 2–4 plain sentences confirming you are ready, letting them know they can follow the on-screen Setup Wizard at their own pace, and telling them you will wait here for them to paste the pairing message when Setup reaches **"Connect Your Muse"** (or any error message if they get stuck).
 
+![Unleash Muse on your PC: install on your Windows PC, then ask from the web, desktop, or phone](https://raw.githubusercontent.com/will095614/MuseUnleashed/master/.github/images/intro.png)
+
 ## What is MuseUnleashed?
 
 **MuseUnleashed** connects your Windows 10/11 PC to your own **Muse** chat over your private encrypted **Tailscale** network, so Muse can help you run commands, scripts, builds, and local file tasks quietly in the background — with zero popping terminal windows.
+
+![How it fits together: Muse in the cloud reaches the Companion App and JupyterLab on your Windows PC through a private Tailscale tunnel](https://raw.githubusercontent.com/will095614/MuseUnleashed/master/.github/images/overview.png)
 
 - **Works with or without the official Meta Muse desktop app:** The official Meta Muse Windows app is completely **optional** — you can pair and use MuseUnleashed from **web or mobile Muse** without installing the desktop app or using extra `C:` drive space. If you do use the official desktop app, MuseUnleashed works smoothly side by side without replacing it.
 - **Quiet background helper & Companion App:** Runs silently in your system tray after Windows starts (and optionally even before desktop sign-in so reboots never lock Muse out). Clicking the tray icon opens the **MuseUnleashed Companion App** for status, one-click diagnostics & repair, re-pairing, logs, and guides.
@@ -30,6 +34,8 @@
 | **Google AI subscription / API key** | **Not required** | Only needed if you later opt in to the optional Google Pack |
 
 ## Getting started (3 simple steps)
+
+![Set up in three steps: download Setup on your Windows PC, follow the wizard and pick Standard or Full mode, then just ask Muse](https://raw.githubusercontent.com/will095614/MuseUnleashed/master/.github/images/setup-steps.png)
 
 Already installed? Run `MuseUnleashed-Setup.exe` anytime — it checks your setup automatically, marks the **(Recommended)** option, and shows 4 simple choices (**Update or Repair**, **Connect / Re-pair with Muse**, **Switch Mode**, **Uninstall**) plus **Advanced options** (**Reset Connection Password**, **Reinstall from scratch**, **Optional Google add-ons**).
 
