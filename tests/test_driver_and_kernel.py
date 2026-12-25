@@ -9,12 +9,16 @@ import json
 import os
 import shutil
 import socketserver
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.parse
 import urllib.request
+from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "jupyter"))
@@ -185,6 +189,60 @@ class DriverValidationTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+    def test_file_names_with_spaces_and_chinese_are_encoded_exactly_once(self):
+        """Jupyter decodes a path once. Encoded twice, every file with such a name looks deleted."""
+        files, wrong = {}, []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def _reply(self, code, obj):
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _name(self):
+                name = urllib.parse.unquote(self.path.split("/api/contents/", 1)[1].split("?", 1)[0])
+                if "%2" in name or "%E" in name:
+                    wrong.append(self.path)
+                return name
+
+            def do_GET(self):
+                item = files.get(self._name())
+                self._reply(200 if item else 404, item or {})
+
+            def do_PUT(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8"))
+                files[self._name()] = {"content": body["content"], "format": body["format"], "last_modified": "t"}
+                self._reply(200, {"name": "x"})
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        tmp = tempfile.mkdtemp(prefix="muse_names_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        local = os.path.join(tmp, "local.bin")
+        with open(local, "wb") as fh:
+            fh.write(b"\x00data")
+        base = "http://127.0.0.1:%d" % srv.server_address[1]
+        opener, cj = urllib.request.build_opener(), http.cookiejar.CookieJar()
+        with mock.patch.object(driver, "_validate_base_url", lambda b: b):
+            for name in ("my file.txt", "\u684c\u9762/\u5831\u544a 100%.txt", "a+b&c#d.txt"):
+                driver.api_upload_file(opener, cj, local, name, base=base)  # Reads it back as well.
+                self.assertEqual(driver.api_download_file(opener, cj, name, os.path.join(tmp, "back"), base=base)["bytes"], 5)
+                driver.api_put_text(opener, cj, name, "one", base=base)
+                text, _, sha = driver.api_get_with_meta(opener, cj, name, base=base)
+                self.assertEqual(text, "one")
+                driver.api_put_text_checked(opener, cj, name, "two", expected_sha256=sha, base=base)
+                self.assertEqual(files[name]["content"], "two")
+                self.assertEqual(driver.api_get(opener, cj, "/api/contents/" + name, base=base)["content"], "two")
+        self.assertEqual(wrong, [])
+
+
 class KernelAndCleanupTests(unittest.TestCase):
     def test_protocol_version_mismatch_fails_fast(self):
         orig = driver.DRIVER_PROTOCOL_VERSION
@@ -350,6 +408,47 @@ class HandoffProtocolTests(unittest.TestCase):
         ecode, eresp = exp_sess.handle_request("b" * 32, "Muse")
         self.assertEqual(ecode, 410)
         self.assertEqual(eresp["status"], "expired")
+
+    def test_a_short_network_problem_does_not_end_the_pairing(self):
+        sess = handoff.OneTimeHandoffSession("SecretPassphraseOfAtLeast32Chars!!", "100.64.5.6", ttl_seconds=60)
+        srv = handoff.start_handoff_http_server("127.0.0.1", 0, sess, allow_loopback=True)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        tmp = tempfile.mkdtemp(prefix="muse_hiccup_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        real, polls = handoff._post_json, []
+
+        def claim(failing):
+            def flaky(opener, url, payload, timeout=30):
+                if url.endswith("/poll"):
+                    polls.append(url)
+                    if failing(len(polls)):
+                        raise urllib.error.URLError("network is unreachable")
+                return real(opener, url, payload, timeout)
+
+            with mock.patch.object(handoff, "_post_json", flaky):
+                return handoff.claim_handoff(
+                    "127.0.0.1", srv.server_address[1], sess.session_id, tmp, poll_timeout=20, poll_interval=0.01,
+                    on_code_ready=lambda meta: sess.approve(), skip_host_validation=True, opener=urllib.request.build_opener())
+
+        self.assertTrue(claim(lambda n: n <= 3)["ok"])
+        self.assertEqual(len(polls), 4)
+        if os.name != "nt":
+            self.assertEqual(os.stat(os.path.join(tmp, "jupyter-password.txt")).st_mode & 0o777, 0o600)
+
+        # A PC that stays away gets a clear answer instead of an endless wait.
+        sess._status, sess._password = "waiting", "x" * 32
+        polls.clear()
+        with self.assertRaisesRegex(RuntimeError, "stopped answering"):
+            claim(lambda n: True)
+        self.assertEqual(len(polls), 5)
+
+    def test_handoff_tool_reports_problems_as_json(self):
+        r = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "jupyter", "handoff.py"), "claim", "--host", "192.168.1.5", "--session", "a" * 32],
+                           capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=60)
+        self.assertEqual(r.returncode, 1)
+        self.assertFalse(json.loads(r.stdout)["ok"])
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_handoff_non_dict_json_returns_400(self):
         sess = handoff.OneTimeHandoffSession("SecretPassphraseOfAtLeast32Chars!!", "100.64.5.6", ttl_seconds=60)

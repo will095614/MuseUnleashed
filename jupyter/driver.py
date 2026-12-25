@@ -499,24 +499,29 @@ def _encode_contents_path(path):
     )
 
 
-def api_get(opener, cj, path, base=None):
-    """GET a Jupyter API path. Path segments are URL-encoded here."""
+def _get_json(opener, cj, encoded_path, base=None, timeout=60):
+    """GET a path that is already URL-encoded."""
     base = _validate_base_url(base or get_base())
+    req = urllib.request.Request(base + encoded_path)
+    xsrf = _xsrf(cj)
+    if xsrf:
+        req.add_header("X-XSRFToken", xsrf)
+    with opener.open(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def api_get(opener, cj, path, base=None):
+    """GET a Jupyter API path. Path segments are URL-encoded here, so pass them as they are."""
     path_part, sep, query = path.partition("?")
     encoded = "/".join(
         urllib.parse.quote(s, safe="") for s in path_part.split("/")
     )
-    req = urllib.request.Request(base + encoded + sep + query)
-    xsrf = _xsrf(cj)
-    if xsrf:
-        req.add_header("X-XSRFToken", xsrf)
-    with opener.open(req, timeout=60) as r:
-        return json.loads(r.read().decode("utf-8"))
+    return _get_json(opener, cj, encoded + sep + query, base=base)
 
 
 def api_get_with_meta(opener, cj, path, base=None):
     """Read a text file and return (content_text, last_modified, sha256_hex)."""
-    data = api_get(
+    data = _get_json(
         opener, cj, _encode_contents_path(path) + "?type=file&content=1", base=base
     )
     fmt = data.get("format")
@@ -611,17 +616,18 @@ def api_download_file(
     expected_sha256=None,
 ):
     """Download a file via Contents API with size cap and SHA-256 verification."""
-    meta = api_get(opener, cj, _encode_contents_path(remote_path) + "?content=0", base=base)
+    meta = _get_json(opener, cj, _encode_contents_path(remote_path) + "?content=0", base=base)
     size = meta.get("size")
     if isinstance(size, int) and size > max_bytes:
         raise TransferLimitError(
             "remote file %r is %d bytes (limit %d bytes)" % (remote_path, size, max_bytes)
         )
-    full = api_get(
+    full = _get_json(
         opener,
         cj,
         _encode_contents_path(remote_path) + "?type=file&format=base64&content=1",
         base=base,
+        timeout=120,
     )
     fmt = full.get("format")
     raw_content = full.get("content")
@@ -689,10 +695,11 @@ def api_upload_file(
     with opener.open(req, timeout=120) as r:
         meta = json.loads(r.read().decode("utf-8"))
     if verify_roundtrip:
-        check = api_get(
+        check = _get_json(
             opener, cj,
             _encode_contents_path(remote_path) + "?type=file&format=base64&content=1",
             base=base,
+            timeout=120,
         )
         fmt = check.get("format")
         rc = check.get("content")

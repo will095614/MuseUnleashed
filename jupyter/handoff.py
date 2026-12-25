@@ -77,19 +77,15 @@ def _write_private_file(path, text):
     if parent:
         os.makedirs(parent, exist_ok=True)
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+    try:
+        os.remove(tmp)
+    except FileNotFoundError:
+        pass
+    # Private from the moment it exists, not only after a chmod.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, stat.S_IRUSR | stat.S_IWUSR)
+    with open(fd, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
-    try:
-        if os.name != "nt":
-            os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)
-    except OSError:
-        pass
     os.replace(tmp, path)
-    try:
-        if os.name != "nt":
-            os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
-    except OSError:
-        pass
 
 
 def write_cloud_handoff_files(
@@ -200,6 +196,11 @@ def claim_handoff(
         if code_err == 403:
             raise RuntimeError("pairing request rejected by PC (HTTP 403)")
         raise RuntimeError("pairing request failed (HTTP %d)" % code_err)
+    except OSError as e:
+        raise RuntimeError(
+            "cannot reach the PC at %s port %d (%s); check that pairing is still open on the PC and that "
+            "the Tailscale connection is up." % (host, int(port), getattr(e, "reason", e))
+        )
 
     pc_nonce = str(req_resp.get("pc_nonce") or "")
     if not pc_nonce:
@@ -220,6 +221,7 @@ def claim_handoff(
         on_code_ready(meta)
 
     deadline = time.time() + poll_timeout
+    unreachable = 0
     while time.time() < deadline:
         try:
             status_code, poll_resp = _post_json(
@@ -238,6 +240,18 @@ def claim_handoff(
             if code_err == 403:
                 raise RuntimeError("pairing rejected by user on the PC (HTTP 403)")
             raise RuntimeError("pairing poll failed (HTTP %d)" % code_err)
+        except OSError as e:
+            # A short network hiccup must not end the pairing. The PC closes its listener when the pairing
+            # ends there, so give up when it stays unreachable.
+            unreachable += 1
+            if unreachable >= 5:
+                raise RuntimeError(
+                    "the PC stopped answering while waiting for approval (%s); pairing was probably closed "
+                    "there. Start it again on the PC." % getattr(e, "reason", e)
+                )
+            time.sleep(poll_interval)
+            continue
+        unreachable = 0
 
         state = poll_resp.get("status")
         if state == "approved":
@@ -549,4 +563,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError) as exc:  # TimeoutError is an OSError.
+        print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+        sys.exit(1)
