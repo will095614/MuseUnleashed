@@ -23,8 +23,10 @@ from cs_tools import (  # noqa: E402
 )
 
 LANGUAGES = ("en", "zh-TW", "zh-CN")
-# (display scale, laptop screen of 1366 x 768)
-SCREENS = (("1", False), ("1.25", False), ("1.5", False), ("2", False), ("1.25", True), ("1.5", True))
+# Display scale, and the room on the screen without the taskbar: plenty, so the windows have the size they were
+# designed for, or a small laptop. The real screen of the PC that runs the tests must not matter.
+PLENTY, SMALL = "3840x2080", "1366x728"
+SCREENS = (("1", PLENTY), ("1.25", PLENTY), ("1.5", PLENTY), ("2", PLENTY), ("1.25", SMALL), ("1.5", SMALL))
 AUDIT = repo("tests", "ui", "LayoutAudit.cs")
 
 
@@ -39,20 +41,20 @@ class LayoutTests(unittest.TestCase):
 
     def look(self, exe, may_scroll, needs_profile=False):
         def one(job):
-            lang, (scale, small) = job
-            args = [exe, self.pictures, lang, scale]
+            lang, (scale, screen) = job
+            args = [exe, self.pictures, lang, scale, screen]
             if needs_profile:
-                profile = os.path.join(self.tmp, "%s_%s_%s" % (lang, scale, small))
+                profile = os.path.join(self.tmp, "_".join(args[2:]))
                 os.makedirs(profile)
                 args.append(profile)
-            return job, run_exe(args + (["small"] if small else []), timeout=180)
+            return job, run_exe(args, timeout=180)
 
         jobs = [(lang, screen) for lang in LANGUAGES for screen in SCREENS]
         problems = []
         # Windows draws for one program at a time, so more than a few at once only makes each one slower.
         with concurrent.futures.ThreadPoolExecutor(min(4, os.cpu_count() or 2)) as pool:
-            for (lang, (scale, small)), res in pool.map(one, jobs):
-                where = "%s at %s%s" % (lang, scale, " on a small screen" if small else "")
+            for (lang, (scale, screen)), res in pool.map(one, jobs):
+                where = "%s at %s%s" % (lang, scale, " on a small screen" if screen == SMALL else "")
                 if res.returncode != 0 or "DONE " not in res.stdout:
                     problems.append("%s: the program stopped with %s\n%s\n%s" % (where, res.returncode, res.stdout[-800:], res.stderr[-2000:]))
                 for line in res.stdout.splitlines():

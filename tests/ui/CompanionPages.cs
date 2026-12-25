@@ -1,5 +1,5 @@
 ﻿// CompanionPages.cs - Opens every page and state of the Companion App for LayoutAudit.cs.
-// Arguments: <picture folder or -> <languages, comma separated> <display scale> [small]
+// Arguments: <picture folder or -> <languages, comma separated> <display scale> <screen, such as 1366x728>
 
 using System;
 using System.Collections.Generic;
@@ -55,8 +55,8 @@ namespace MuseBridgeTray
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             UiScale.SetForTests(float.Parse(args[2], CultureInfo.InvariantCulture));
-            bool small = args.Length > 3 && args[3] == "small";
-            if (small) CompanionForm.TestScreen = new Size(1366, 728);
+            CompanionForm.TestScreen = LayoutAudit.ReadSize(args[3]);
+            bool small = CompanionForm.TestScreen.Width < 1400;
 
             foreach (string lang in args[1].Split(','))
             {

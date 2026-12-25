@@ -1,5 +1,5 @@
 ﻿// WizardPages.cs - Opens every page and state of MuseUnleashed-Setup.exe for LayoutAudit.cs. Nothing is installed.
-// Arguments: <picture folder or -> <languages, comma separated> <display scale> <empty profile folder> [small]
+// Arguments: <picture folder or -> <languages, comma separated> <display scale> <screen, such as 1366x728> <empty profile folder>
 
 using System;
 using System.Collections.Generic;
@@ -69,15 +69,15 @@ namespace MuseUnleashedSetup
         static int Main(string[] args)
         {
             folder = args[0];
-            profile = args[3];
+            profile = args[4];
             Console.OutputEncoding = new UTF8Encoding(false);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             UiScale.SetForTests(float.Parse(args[2], CultureInfo.InvariantCulture));
             SetupCheckpointStore.TestAppDataRootOverride = Path.Combine(profile, "appdata");
             LayoutAudit.EnglishAllowed = new string[] { InstallError, FirewallError };
-            bool small = args.Length > 4 && args[4] == "small";
-            if (small) WizardForm.TestScreen = new Size(1366, 728);
+            WizardForm.TestScreen = LayoutAudit.ReadSize(args[3]);
+            bool small = WizardForm.TestScreen.Width < 1400;
 
             foreach (string lang in args[1].Split(','))
             {

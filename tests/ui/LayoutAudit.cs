@@ -33,12 +33,19 @@ static class LayoutAudit
         Console.WriteLine("DEFECT " + page + ": " + c.GetType().Name + " \"" + OneLine(c.Text) + "\" " + problem);
     }
 
+    public static Size ReadSize(string text)
+    {
+        string[] sides = text.Split('x');
+        return new Size(int.Parse(sides[0]), int.Parse(sides[1]));
+    }
+
     static string OneLine(string s) { return (s ?? "").Replace("\r", "").Replace("\n", " "); }
 
     // Lets the window draw itself (a crash while drawing must fail the test), then checks it.
     public static void Check(Form form, string page, string folder)
     {
         Application.DoEvents();
+        if (!form.MaximumSize.IsEmpty && form.Size != form.MaximumSize) Report(page, form, "was made smaller by Windows: " + form.Size);
         Walk(form, page);
         IntPtr small = SendMessage(form.Handle, WM_GETICON, IntPtr.Zero, IntPtr.Zero), large = SendMessage(form.Handle, WM_GETICON, (IntPtr)1, IntPtr.Zero);
         if (small != UiLogo.TitleIcon.Handle) Report(page, form, "does not show the red mark in the title bar");
