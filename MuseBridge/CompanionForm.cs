@@ -1330,7 +1330,7 @@ namespace MuseBridgeTray
             {
                 string ignored;
                 if (task == "MuseBridge-Boot" && !Core.HasBootTask) continue;
-                if (Core.RunCaptureWithExitCode("schtasks.exe", "/query /tn \"" + task + "\"", 10000, out ignored) != 0) problems.Add("Missing task: " + task);
+                if (Core.RunCaptureWithExitCode(WinTools.InSystem("schtasks.exe"), "/query /tn \"" + task + "\"", 10000, out ignored) != 0) problems.Add("Missing task: " + task);
             }
             NoteFallback("Tray", false, string.Join("; ", problems.ToArray()));
             foreach (string name in new string[] { "Kernels", "agy CLI", "Hidden-window audit" })

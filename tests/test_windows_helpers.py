@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Tests for the small Windows helpers that Setup and the Companion App share, and for the questions that
 Setup asks Windows when it starts. Nothing on the PC is changed."""
+import glob
 import os
+import re
 import shutil
 import socket
 import sys
@@ -365,6 +367,13 @@ class WindowsHelperTests(unittest.TestCase):
         checked = run_exe([sys.executable, repo("scripts", "check-all.py"), "--json", "--install-root", "nothing-here"], cwd=folder, env=usual)
         self.assertIn('"overall"', checked.stdout, checked.stderr)
         self.assertFalse(os.path.exists(os.path.join(folder, "started.txt")), "a program from the current folder was started")
+
+    def test_programs_are_started_by_their_full_path(self):
+        bare = re.compile(r'''(?:RunHidden\w*|RunCapture\w*|HiddenProgram\.Run|ProcessStartInfo|Process\.Start)\(\s*@?"([^"\\/:]+)"''')
+        self.assertEqual(bare.findall('RunCapture("sc.exe", "x"); RunHidden(@"C:\\Windows\\x.exe"); Process.Start("https://x")'), ["sc.exe"])
+        for path in glob.glob(repo("installer", "*.cs")) + glob.glob(repo("MuseBridge", "*.cs")):
+            with open(path, encoding="utf-8-sig") as fh:
+                self.assertEqual(bare.findall(fh.read()), [], os.path.basename(path))
 
     def test_connecting_to_tailscale_in_every_situation(self):
         self.drive("tailscale")
