@@ -63,7 +63,7 @@ MuseUnleashed continues [MuseForWindows](https://github.com/will095614/MuseForWi
 
 | | MuseForWindows (older) | MuseUnleashed |
 |---|---|---|
-| **Status** | Final version, no security fixes | Maintained |
+| **Status** | No longer updated, no security fixes | Maintained |
 | **Download** | Source code only | Unsigned `.exe` with checksums, or source |
 | **Setup** | 10 manual steps guided by Muse | Setup wizard that can resume |
 | **Pairing** | Upload a file containing your password | Match a 6-character code and approve on the PC |
@@ -78,7 +78,7 @@ MuseUnleashed continues [MuseForWindows](https://github.com/will095614/MuseForWi
 
 **The same in both:** Tailscale and JupyterLab, Muse on the web, phone, or desktop, access before you sign in to Windows, a plain-text password file, and the MIT License. In both, the limited mode is not a sealed box: code still runs as your Windows user.
 
-**Which one should I pick?** MuseUnleashed. The older MuseForWindows is final and gets no more updates or security fixes.
+**Which one should I pick?** MuseUnleashed. The older MuseForWindows is no longer updated and gets no security fixes.
 
 **Already using the older MuseForWindows?** An existing install keeps working, but moving is recommended:
 
