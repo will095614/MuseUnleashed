@@ -39,13 +39,35 @@ static class LayoutAudit
         return new Size(int.Parse(sides[0]), int.Parse(sides[1]));
     }
 
+    [DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+    const uint OnlyTheSize = 0x0002 | 0x0004 | 0x0010; // Not the place, not the order, and without activating it.
+
+    // Shows a window far away from the screen in the size it was designed for. Windows Forms never makes a window
+    // larger than the real screen, so this asks Windows directly. The result is the same on every PC.
+    public static void Open(Form form, int width, int height, Size screen)
+    {
+        Size wanted = new Size(Math.Min(UiScale.Px(width), screen.Width), Math.Min(UiScale.Px(height), screen.Height));
+        form.StartPosition = FormStartPosition.Manual;
+        form.Location = new Point(-32000, -32000);
+        form.ShowInTaskbar = false;
+        form.Show();
+        if (form.Size != wanted)
+        {
+            form.MinimumSize = Size.Empty;
+            form.MaximumSize = wanted;
+            SetWindowPos(form.Handle, IntPtr.Zero, 0, 0, wanted.Width, wanted.Height, OnlyTheSize);
+        }
+        Application.DoEvents();
+        if (form.Size != wanted) throw new InvalidOperationException("The window is " + form.Size + " and not " + wanted);
+    }
+
     static string OneLine(string s) { return (s ?? "").Replace("\r", "").Replace("\n", " "); }
 
     // Lets the window draw itself (a crash while drawing must fail the test), then checks it.
     public static void Check(Form form, string page, string folder)
     {
         Application.DoEvents();
-        if (!form.MaximumSize.IsEmpty && form.Size != form.MaximumSize) Report(page, form, "was made smaller by Windows: " + form.Size);
         Walk(form, page);
         IntPtr small = SendMessage(form.Handle, WM_GETICON, IntPtr.Zero, IntPtr.Zero), large = SendMessage(form.Handle, WM_GETICON, (IntPtr)1, IntPtr.Zero);
         if (small != UiLogo.TitleIcon.Handle) Report(page, form, "does not show the red mark in the title bar");

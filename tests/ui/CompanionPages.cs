@@ -65,10 +65,7 @@ namespace MuseBridgeTray
                 prefix = "app_" + lang + "_" + args[2] + (small ? "s" : "") + "_";
                 using (form = new CompanionForm(new CompanionCallbacks()))
                 {
-                    form.StartPosition = FormStartPosition.Manual;
-                    form.Location = new Point(-32000, -32000);
-                    form.ShowInTaskbar = false;
-                    form.Show();
+                    LayoutAudit.Open(form, 920, 690, CompanionForm.TestScreen);
                     Overview();
                     CheckAndRepair();
                     form.TestSelectTab(CompanionTab.Connect);

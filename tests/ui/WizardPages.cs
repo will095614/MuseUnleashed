@@ -51,11 +51,7 @@ namespace MuseUnleashedSetup
         {
             if (form != null) form.Dispose();
             form = new WizardForm(report);
-            form.StartPosition = FormStartPosition.Manual;
-            form.Location = new Point(-32000, -32000);
-            form.ShowInTaskbar = false;
-            form.Show();
-            Application.DoEvents();
+            LayoutAudit.Open(form, 920, 796, WizardForm.TestScreen);
         }
 
         static void ShowHealth(string status, params string[] failed)
