@@ -59,6 +59,8 @@ Already installed? Run `MuseUnleashed-Setup.exe` anytime — it checks your setu
 
 If Setup is interrupted, open it again: it saves your progress after each step (never passwords) and lets you continue where it stopped or start over.
 
+**Other devices on the same Tailscale network?** Muse's cloud machine can reach them directly, until you [limit that](#limit-what-muse-can-reach-on-tailscale).
+
 ### Step 3: Optional Google Add-ons (asked once in Muse)
 
 After pairing succeeds, Muse asks **once** in chat whether you want any optional Google add-on channels (`agy`, web Gemini, AI Studio Playground). Say **No** to finish cleanly — Muse will not ask again and the core bridge works completely without them.
@@ -125,6 +127,46 @@ Click or double-click the tray icon anytime (or launch **Start MuseUnleashed** f
   1. Immediately open `https://login.tailscale.com/admin/machines` from any trusted device and **remove/revoke** the PC from your tailnet.
   2. On the PC (if accessible): right-click Tray -> **Exit (stop Jupyter & Tailscale)**, then run `MuseUnleashed-Setup.exe` -> **Reset Connection Password** or **Uninstall**.
   3. Delete `jupyter-password.txt` and `config.json` from your Muse cloud workspace.
+
+## Limit what Muse can reach on Tailscale
+
+MuseUnleashed protects its own port on your PC: the internet and your Wi-Fi cannot reach it, and other Tailscale devices need the password. It does not limit the rest of your Tailscale network. By default, Tailscale lets every device in the network reach every other one, and Muse's cloud machine is one of them.
+
+This matters once the network has more than this PC and Muse, such as a NAS or a second computer. Setup does not change Tailscale's rules, so close the direct way yourself:
+
+1. In your own browser, open **Access controls** in the [Tailscale admin console](https://console.tailscale.com/admin/acls) and pick the **JSON editor** tab. First copy the current text into a file, so you can go back.
+2. Replace all of it with the text below. Put in this PC's Tailscale IP, which the app shows under **Overview**. If you wrote rules of your own, add these to them instead, and remove the one that allows everything.
+
+   ```jsonc
+   {
+     "hosts": {"my-pc": "<tailscale-ip>"},
+     "tagOwners": {"tag:muse": ["autogroup:admin"]},
+     "acls": [
+       // Your own devices work as before.
+       {"action": "accept", "src": ["autogroup:member"], "dst": ["*:*"]},
+       // Muse reaches only MuseUnleashed on this PC: 8888 for work, 8887 for pairing.
+       {"action": "accept", "src": ["tag:muse"], "dst": ["my-pc:8887,8888"]},
+     ],
+     // Tailscale's default for SSH, unchanged.
+     "ssh": [
+       {"action": "check", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot", "root"]},
+     ],
+     // Tailscale checks this before it saves: MuseUnleashed yes, Windows file sharing no.
+     "tests": [
+       {"src": "tag:muse", "accept": ["my-pc:8888"], "deny": ["my-pc:445"]},
+     ],
+   }
+   ```
+
+3. On the [Machines](https://console.tailscale.com/admin/machines) page, open the menu of Muse's machine, choose **Edit tags**, and add `tag:muse`. Until it has the tag, it counts as one of your own devices.
+4. Ask Muse to run a small command on your PC. If it cannot connect, paste your copy back.
+
+Keep in mind:
+
+- **Do not just add a stricter rule.** Tailscale rules can only allow, so the network stays open until the rule that allows everything is gone.
+- **Muse can still go through your PC.** Code it runs there can reach whatever your PC can reach. The command history shows that code.
+- **Changed the port in Setup?** Use that number instead of `8888`.
+- **Did Muse's machine sign in to Tailscale again?** Then it lost the tag. Add it again.
 
 ## License and security
 
